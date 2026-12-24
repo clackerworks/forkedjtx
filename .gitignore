@@ -25,3 +25,5 @@ lib/ftrsd
 build-engine/
 build/
 build-engine/
+__pycache__/
+*.pyc
