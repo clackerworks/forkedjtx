@@ -10,14 +10,14 @@ This fork started while debugging a QRP Labs QDX transceiver on a 32-bit `i386` 
 - Meanwhile, Debian `i386` stayed on 32-bit `time_t` for userspace (`libQt5Core`, `wsjtx`, `wsjtx-improved`).
 - Because `Transceiver/HamlibTransceiver.cpp` directly dereferences `rig_->state.pttport.type.ptt`, Debian Trixie `i386` `wsjtx` binaries read offset **`0x586c`** (`0x1e8` / 488 bytes too early), which is always `0` (`RIG_PTT_NONE`), so **Test PTT** silently skips calling `rig_set_ptt()`.
 
-### The Fix (`Transceiver/hamlib_state_compat.c`)
+### From ABI Workaround to Zero-Qt, Zero-Hamlib
 
-All direct `RIG->state` reads/writes live in a small pure-C translation unit (`Transceiver/hamlib_state_compat.c`) that includes only `<hamlib/rig.h>` with `_FILE_OFFSET_BITS=64` and `_TIME_BITS=64` on `i386` Linux, matching `libhamlib4t64`'s `0x5a54` offset byte-for-byte without breaking Qt5's 32-bit `time_t` ABI.
+Initially fixed by isolating `RIG->state` access in a `_TIME_BITS=64` C compatibility shim (`41c867d`), `forkedjtx` subsequently dropped Qt5, Boost.Log, and `libhamlib` altogether — replacing them with a pure C++17 + POSIX daemon (`termios` Kenwood/QDX serial CAT, `rigctld` TCP client, and `ioctl` DTR/RTS PTT) that eliminates both the ABI mismatch and all transitive GUI/radio/IPC framework dependencies.
 
 ## Architecture
 
-- **100% Zero-Qt, Zero-Boost, Linux-only C++17 + POSIX build:** Not a single Qt library anywhere — not even `Qt5Core` or `Qt5Network` (including `jt9` and `wsprd`). Build dependencies: `cmake`, `g++`, `gfortran`, `pkg-config`, `libasound2-dev`, `libhamlib-dev`, `libfftw3-dev`.
-- **`forkedjtxd` (`428 KB`):** Pure C++17 + POSIX headless daemon owning `EngineConfig` (reads `~/.config/WSJT-X.ini` or plain INI), direct `libhamlib` `RigController`, direct ALSA (`libasound`) capture/playback, `fftw3f` 512-bin waterfall spectrum, POSIX `shm_open`/`mmap`/`flock` shared memory to `jt9` (FT8/FT4), and `wsprd` (WSPR-2), served over an owner-only POSIX `AF_UNIX` socket (`/tmp/forkedjtxd.sock`, `poll()` + `eventfd`, 5-byte `[uint32_le len][uint8 type]` framing: `0x01` = JSON-RPC 2.0, `0x02` = binary `"FJXS"` waterfall frame).
+- **100% Zero-Qt, Zero-Hamlib, Zero-Boost, Linux-only C++17 + POSIX build:** `forkedjtxd` links **only** `libasound` (ALSA) and `libfftw3f` (FFTW3) plus standard C/C++ runtime libraries. Build dependencies: `cmake`, `g++`, `gfortran`, `pkg-config`, `libasound2-dev`, `libfftw3-dev`.
+- **`forkedjtxd` (`460 KB`):** Pure C++17 + POSIX headless daemon owning `EngineConfig` (reads `~/.config/WSJT-X.ini` or plain INI), native POSIX `RigController` (Kenwood/TS-480/QDX/QMX/Elecraft serial CAT, `rigctld` TCP client at `host:4532` for any other rig, and `ioctl` DTR/RTS PTT), direct ALSA (`libasound`) capture/playback, `fftw3f` 512-bin waterfall spectrum, POSIX `shm_open`/`mmap`/`flock` shared memory to `jt9` (FT8/FT4), and `wsprd` (WSPR-2), served over an owner-only POSIX `AF_UNIX` socket (`/tmp/forkedjtxd.sock`, `poll()` + `eventfd`, 5-byte `[uint32_le len][uint8 type]` framing: `0x01` = JSON-RPC 2.0, `0x02` = binary `"FJXS"` waterfall frame).
 - **`tools/forkedjtx_ctl.py`:** Direct local UNIX-socket CLI (`status`, `config`, `freq`, `mode`, `depth`, `decodes`, `watch`, `halt`) — zero HTTP/WebSocket needed.
 - **`web/ws_bridge.py` + `web/index.html`:** Zero-dependency Python 3 stdlib `asyncio` HTTP + RFC 6455 WebSocket bridge serving the HTML5 Canvas waterfall + FT8/FT4/WSPR monitoring console on a single port (`7373`).
 

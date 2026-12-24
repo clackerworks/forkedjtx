@@ -13,8 +13,11 @@
 
 namespace forkedjtx {
 
-// Pure C++17 direct libhamlib rig controller running on its own worker thread (zero Qt).
-// Preserves the Debian Trixie i386 libhamlib4t64 _TIME_BITS=64 ABI fix via hamlib_state_compat.c.
+// Pure C++17 + POSIX rig controller (zero Qt, zero libhamlib).
+// Built-in backends:
+//   - Native Kenwood/TS-480 serial CAT (QRP Labs QDX/QMX/QCX, Kenwood, Elecraft, uSDX)
+//   - Native rigctld TCP client (localhost:4532) for any other Hamlib-supported rig
+//   - Direct serial DTR/RTS PTT via ioctl(TIOCMSET) and None/VOX mode
 class RigController final
 {
 public:

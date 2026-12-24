@@ -12,7 +12,6 @@ set(ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/..")
 
 find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(HAMLIB REQUIRED IMPORTED_TARGET hamlib)
 pkg_check_modules(FFTW3F REQUIRED IMPORTED_TARGET fftw3f)
 pkg_check_modules(ALSA REQUIRED IMPORTED_TARGET alsa)
 find_library(RT_LIB NAMES rt)
@@ -50,7 +49,6 @@ add_library(forkedjtx_engine STATIC
   "${ROOT_DIR}/Audio/soundout.cpp"
   "${ROOT_DIR}/Detector/Detector.cpp"
   "${ROOT_DIR}/Logger.cpp"
-  "${ROOT_DIR}/Transceiver/hamlib_state_compat.c"
 )
 
 target_include_directories(forkedjtx_engine PUBLIC
@@ -67,7 +65,6 @@ target_compile_options(forkedjtx_engine PRIVATE
 target_link_libraries(forkedjtx_engine PUBLIC
   Threads::Threads
   PkgConfig::ALSA
-  PkgConfig::HAMLIB
   PkgConfig::FFTW3F
 )
 if (RT_LIB)
