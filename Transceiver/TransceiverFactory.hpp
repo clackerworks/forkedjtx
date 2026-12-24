@@ -3,8 +3,7 @@
 
 #include <memory>
 
-#include <boost/log/trivial.hpp>
-#include <boost/log/sources/severity_channel_logger.hpp>
+#include "Logger.hpp" 
 
 #include <QObject>
 #include <QMap>

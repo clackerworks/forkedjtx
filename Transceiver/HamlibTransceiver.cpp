@@ -226,20 +226,19 @@ int HamlibTransceiver::impl::debug_callback (enum rig_debug_level_e level, rig_p
   auto logger = reinterpret_cast<logger_type *> (arg);
   auto message = QString::vasprintf (format, ap);
   va_end (ap);
-  auto severity = boost::log::trivial::trace;
+  auto severity = Logger::Severity::trace;
   switch (level)
     {
-    case RIG_DEBUG_BUG: severity = boost::log::trivial::fatal; break;
-    case RIG_DEBUG_ERR: severity = boost::log::trivial::error; break;
-    case RIG_DEBUG_WARN: severity = boost::log::trivial::warning; break;
-    case RIG_DEBUG_VERBOSE: severity = boost::log::trivial::debug; break;
-    case RIG_DEBUG_TRACE: severity = boost::log::trivial::trace; break;
+    case RIG_DEBUG_BUG: severity = Logger::Severity::fatal; break;
+    case RIG_DEBUG_ERR: severity = Logger::Severity::error; break;
+    case RIG_DEBUG_WARN: severity = Logger::Severity::warning; break;
+    case RIG_DEBUG_VERBOSE: severity = Logger::Severity::debug; break;
+    case RIG_DEBUG_TRACE: severity = Logger::Severity::trace; break;
     default: break;
     };
-  if (level != RIG_DEBUG_NONE) // no idea what level NONE means so
-    // ignore it
+  if (level != RIG_DEBUG_NONE)
     {
-      BOOST_LOG_SEV (*logger, severity) << message.trimmed ().toStdString ();
+      LOG_SEV (*logger, severity) << message.trimmed ().toStdString ();
     }
   return 0;
 }
@@ -249,7 +248,7 @@ void HamlibTransceiver::register_transceivers (logger_type * logger,
 {
   rig_set_debug_callback (impl::debug_callback, logger);
   rig_set_debug (RIG_DEBUG_TRACE);
-  BOOST_LOG_SEV (*logger, boost::log::trivial::info) << "Hamlib version: " << rig_version ();
+  LOG_SEV (*logger, Logger::Severity::info) << "Hamlib version: " << rig_version ();
   rig_load_all_backends ();
   rig_list_foreach_model (register_callback, registry);
 }

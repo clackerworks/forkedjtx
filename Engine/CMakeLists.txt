@@ -13,7 +13,6 @@ set(ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/..")
 
 include(GenerateExportHeader)
 find_package(Qt5 REQUIRED COMPONENTS Core Multimedia Network SerialPort WebSockets)
-find_package(Boost REQUIRED COMPONENTS log_setup log thread filesystem)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(HAMLIB REQUIRED IMPORTED_TARGET hamlib)
 pkg_check_modules(FFTW3F REQUIRED IMPORTED_TARGET fftw3f)
@@ -72,7 +71,6 @@ target_include_directories(forkedjtx_engine PUBLIC
 )
 
 target_compile_definitions(forkedjtx_engine PUBLIC
-  BOOST_ALL_DYN_LINK
   UDP_STATIC_DEFINE
   QT5
 )
@@ -87,10 +85,6 @@ target_link_libraries(forkedjtx_engine PUBLIC
   Qt5::Multimedia
   Qt5::Network
   Qt5::SerialPort
-  Boost::log_setup
-  Boost::log
-  Boost::thread
-  Boost::filesystem
   PkgConfig::HAMLIB
   PkgConfig::FFTW3F
 )

@@ -1,7 +1,5 @@
 #include <csignal>
-#include <boost/log/core.hpp>
-#include <boost/log/trivial.hpp>
-#include <boost/log/expressions.hpp>
+#include "Logger.hpp" 
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDir>
@@ -119,9 +117,7 @@ int main(int argc, char *argv[])
   parser.process(app);
 
   QTextStream err(stderr);
-  if (!parser.isSet(verboseOpt)) {
-    boost::log::core::get()->set_filter(boost::log::trivial::severity >= boost::log::trivial::warning);
-  }
+  Logger::set_min_severity(parser.isSet(verboseOpt) ? Logger::Severity::trace : Logger::Severity::warning);
 
   QSettings settings(parser.value(cfgOpt), QSettings::IniFormat);
   forkedjtx::EngineConfig config(&settings);

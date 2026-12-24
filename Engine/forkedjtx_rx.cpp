@@ -1,7 +1,5 @@
 #include <csignal>
-#include <boost/log/core.hpp>
-#include <boost/log/trivial.hpp>
-#include <boost/log/expressions.hpp>
+#include "Logger.hpp" 
 #include <QCoreApplication>
 #include <QCommandLineParser>
 #include <QDir>
@@ -93,9 +91,7 @@ int main(int argc, char *argv[])
   QTextStream out(stdout);
   QTextStream err(stderr);
   bool json_mode = parser.isSet(jsonOpt);
-  if (!parser.isSet(verboseOpt)) {
-    boost::log::core::get()->set_filter(boost::log::trivial::severity >= boost::log::trivial::warning);
-  }
+  Logger::set_min_severity(parser.isSet(verboseOpt) ? Logger::Severity::trace : Logger::Severity::warning);
 
   QSettings settings(parser.value(cfgOpt), QSettings::IniFormat);
   forkedjtx::EngineConfig config(&settings);

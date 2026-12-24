@@ -36,7 +36,7 @@ Move non-UI subsystems out of `MainWindow` (11,714 lines) into `Engine/ForkedJTX
 
 ## Phase 3 (Done) — Headless Daemon (`forkedjtxd`) & Wire Protocol
 - Remove the single `QtGui` include (`#include <QColor>` in `Network/MessageClient.cpp:14`) by storing RGB as `uint32_t`.
-- Run `ForkedJTXEngine` inside a `QCoreApplication` binary (`forkedjtxd`) linking only `Qt5::Core`, `Qt5::Multimedia`, `Qt5::Network`, `Qt5::SerialPort`, `Qt5::WebSockets`, `Boost::log`, `Hamlib`.
+- Run `ForkedJTXEngine` inside a `QCoreApplication` binary (`forkedjtxd`) linking only `Qt5::Core`, `Qt5::Multimedia`, `Qt5::Network`, `Qt5::SerialPort`, `Qt5::WebSockets`, `Hamlib`.
 - Expose a local/LAN **WebSocket** endpoint (e.g., `ws://127.0.0.1:7373`):
   - **Text frames (JSON-RPC 2.0)**:
     - Client -> Daemon: `get_state`, `get_config`, `set_config`, `rig.open`, `rig.set_freq`, `rig.set_ptt`, `tx.enable`, `tx.halt`, `tx.tune`, `tx.set_msg`, `qso.reply`

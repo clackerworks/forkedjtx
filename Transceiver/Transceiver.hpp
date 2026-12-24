@@ -3,8 +3,7 @@
 
 #include <iosfwd>
 
-#include <boost/log/trivial.hpp>
-#include <boost/log/sources/severity_channel_logger.hpp>
+#include "Logger.hpp" 
 
 #include <QObject>
 
@@ -60,7 +59,7 @@ class Transceiver
 
 public:
   using Frequency = Radio::Frequency;
-  using logger_type = boost::log::sources::severity_channel_logger_mt<boost::log::trivial::severity_level>;
+  using logger_type = Logger::ChannelLogger;
 
 protected:
   Transceiver (logger_type *, QObject * parent);

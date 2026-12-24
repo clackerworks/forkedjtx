@@ -27,7 +27,7 @@ namespace
 }
 
 TransceiverFactory::TransceiverFactory ()
-  : logger_ (boost::log::keywords::channel = "RIGCTRL")
+  : logger_ ("RIGCTRL")
 {
   HamlibTransceiver::register_transceivers (&logger_, &transceivers_);
   DXLabSuiteCommanderTransceiver::register_transceivers (&logger_, &transceivers_, CommanderId);
