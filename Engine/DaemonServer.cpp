@@ -3,13 +3,10 @@
 #include <cmath>
 #include <cstring>
 #include <QDateTime>
-#include <QDir>
 #include <QFile>
-#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QTcpSocket>
-#include <QWebSocket>
+#include <QLocalSocket>
 #include <QtEndian>
 
 namespace forkedjtx {
@@ -17,11 +14,10 @@ namespace forkedjtx {
 DaemonServer::DaemonServer(ForkedJTXEngine * engine, QObject * parent)
   : QObject(parent)
   , engine_(engine)
-  , tcp_server_(this)
-  , ws_server_(QStringLiteral("forkedjtxd"), QWebSocketServer::NonSecureMode, this)
+  , server_(this)
 {
-  connect(&tcp_server_, &QTcpServer::newConnection, this, &DaemonServer::on_tcp_connection);
-  connect(&ws_server_, &QWebSocketServer::newConnection, this, &DaemonServer::on_new_ws_connection);
+  server_.setSocketOptions(QLocalServer::UserAccessOption);
+  connect(&server_, &QLocalServer::newConnection, this, &DaemonServer::on_new_connection);
 
   if (engine_) {
     connect(engine_, &ForkedJTXEngine::rig_state_changed, this, &DaemonServer::on_rig_state);
@@ -40,17 +36,16 @@ DaemonServer::~DaemonServer()
   close();
 }
 
-bool DaemonServer::listen(QHostAddress const& address, quint16 port)
+bool DaemonServer::listen(QString const& socket_path)
 {
-  if (!tcp_server_.listen(address, port)) {
-    Q_EMIT log_message(QStringLiteral("Listen failed on %1:%2: %3")
-                           .arg(address.toString()).arg(port).arg(tcp_server_.errorString()));
+  socket_path_ = socket_path;
+  QLocalServer::removeServer(socket_path_);
+  if (!server_.listen(socket_path_)) {
+    Q_EMIT log_message(QStringLiteral("UNIX socket listen failed on %1: %2")
+                           .arg(socket_path_, server_.errorString()));
     return false;
   }
-  Q_EMIT log_message(QStringLiteral("forkedjtxd listening on http://%1:%2 (WebSocket + Web UI, web_dir=%3)")
-                         .arg(tcp_server_.serverAddress().toString())
-                         .arg(tcp_server_.serverPort())
-                         .arg(web_dir_.isEmpty() ? QStringLiteral("<none>") : web_dir_));
+  Q_EMIT log_message(QStringLiteral("forkedjtxd listening on unix://%1").arg(server_.fullServerName()));
   return true;
 }
 
@@ -58,196 +53,104 @@ void DaemonServer::close()
 {
   auto sockets = clients_.keys();
   clients_.clear();
-  for (auto * ws : sockets) {
-    ws->close();
-    ws->deleteLater();
+  for (auto * s : sockets) {
+    s->disconnectFromServer();
+    s->deleteLater();
   }
-  if (ws_server_.isListening()) {
-    ws_server_.close();
+  if (server_.isListening()) {
+    server_.close();
   }
-  if (tcp_server_.isListening()) {
-    tcp_server_.close();
-  }
-}
-
-quint16 DaemonServer::server_port() const
-{
-  return tcp_server_.serverPort();
-}
-
-void DaemonServer::on_tcp_connection()
-{
-  while (auto * sock = tcp_server_.nextPendingConnection()) {
-    auto conn = std::make_shared<QMetaObject::Connection>();
-    *conn = connect(sock, &QTcpSocket::readyRead, this, [this, sock, conn]() {
-      QByteArray head = sock->peek(8192);
-      int hdr_end = head.indexOf("\r\n\r\n");
-      if (hdr_end < 0) {
-        if (head.size() >= 8192) {
-          disconnect(*conn);
-          send_http_response(sock, 431, "Request Header Fields Too Large", "text/plain", "Headers too large\n");
-        }
-        return;
-      }
-      disconnect(*conn);
-
-      QByteArray lower = head.left(hdr_end).toLower();
-      if (lower.contains("upgrade: websocket")) {
-        // Hand untouched socket buffer directly to QWebSocketServer for RFC 6455 upgrade.
-        ws_server_.handleConnection(sock);
-        // Trigger readyRead on the socket in case bytes were already buffered before handleConnection attached.
-        if (sock->bytesAvailable() > 0) {
-          QMetaObject::invokeMethod(sock, "readyRead", Qt::QueuedConnection);
-        }
-        return;
-      }
-
-      QByteArray req = sock->readAll();
-      handle_http_request(sock, req);
-    });
-
-    connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+  if (!socket_path_.isEmpty()) {
+    QLocalServer::removeServer(socket_path_);
+    QFile::remove(socket_path_);
   }
 }
 
-QByteArray DaemonServer::mime_type_for(QString const& path)
+void DaemonServer::on_new_connection()
 {
-  if (path.endsWith(QLatin1String(".html"), Qt::CaseInsensitive)) return "text/html; charset=utf-8";
-  if (path.endsWith(QLatin1String(".js"), Qt::CaseInsensitive)) return "application/javascript; charset=utf-8";
-  if (path.endsWith(QLatin1String(".css"), Qt::CaseInsensitive)) return "text/css; charset=utf-8";
-  if (path.endsWith(QLatin1String(".json"), Qt::CaseInsensitive)) return "application/json; charset=utf-8";
-  if (path.endsWith(QLatin1String(".svg"), Qt::CaseInsensitive)) return "image/svg+xml";
-  if (path.endsWith(QLatin1String(".png"), Qt::CaseInsensitive)) return "image/png";
-  if (path.endsWith(QLatin1String(".ico"), Qt::CaseInsensitive)) return "image/x-icon";
-  return "application/octet-stream";
-}
-
-void DaemonServer::send_http_response(QTcpSocket * sock, int status_code, QByteArray const& reason,
-                                      QByteArray const& content_type, QByteArray const& body)
-{
-  QByteArray resp;
-  resp.append("HTTP/1.1 ");
-  resp.append(QByteArray::number(status_code));
-  resp.append(' ');
-  resp.append(reason);
-  resp.append("\r\nContent-Type: ");
-  resp.append(content_type);
-  resp.append("\r\nContent-Length: ");
-  resp.append(QByteArray::number(body.size()));
-  resp.append("\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
-  resp.append(body);
-  sock->write(resp);
-  sock->flush();
-  sock->disconnectFromHost();
-}
-
-void DaemonServer::handle_http_request(QTcpSocket * sock, QByteArray const& req_data)
-{
-  int line_end = req_data.indexOf("\r\n");
-  QByteArray req_line = (line_end > 0) ? req_data.left(line_end) : req_data;
-  QList<QByteArray> parts = req_line.split(' ');
-  if (parts.size() < 2) {
-    send_http_response(sock, 400, "Bad Request", "text/plain", "Bad Request\n");
-    return;
-  }
-  QByteArray method = parts[0];
-  QByteArray target = parts[1];
-  if (method != "GET" && method != "HEAD") {
-    send_http_response(sock, 405, "Method Not Allowed", "text/plain", "Method Not Allowed\n");
-    return;
-  }
-
-  int qpos = target.indexOf('?');
-  if (qpos >= 0) target = target.left(qpos);
-
-  if (target == "/api/status") {
-    QJsonObject st = engine_ ? engine_->status_json() : QJsonObject{};
-    st.insert(QStringLiteral("clients"), clients_.size());
-    st.insert(QStringLiteral("daemon"), QStringLiteral("forkedjtxd"));
-    st.insert(QStringLiteral("version"), QStringLiteral("0.4.0"));
-    QByteArray body = QJsonDocument(st).toJson(QJsonDocument::Compact);
-    send_http_response(sock, 200, "OK", "application/json; charset=utf-8", method == "HEAD" ? QByteArray() : body);
-    return;
-  }
-
-  if (web_dir_.isEmpty()) {
-    send_http_response(sock, 404, "Not Found", "text/plain",
-                       "forkedjtxd Web UI directory not configured (pass --web-dir)\n");
-    return;
-  }
-
-  QString rel = QString::fromUtf8(target);
-  if (rel == QLatin1String("/") || rel.isEmpty()) {
-    rel = QStringLiteral("/index.html");
-  }
-  if (rel.contains(QLatin1String("..")) || rel.contains(QChar('\\'))) {
-    send_http_response(sock, 403, "Forbidden", "text/plain", "Forbidden\n");
-    return;
-  }
-
-  QDir base(web_dir_);
-  QString full_path = QFileInfo(base.filePath(rel.mid(1))).canonicalFilePath();
-  QString base_canon = QFileInfo(web_dir_).canonicalFilePath();
-  if (full_path.isEmpty() || !full_path.startsWith(base_canon)) {
-    send_http_response(sock, 404, "Not Found", "text/plain", "Not Found\n");
-    return;
-  }
-
-  QFile f(full_path);
-  if (!f.open(QIODevice::ReadOnly)) {
-    send_http_response(sock, 404, "Not Found", "text/plain", "Not Found\n");
-    return;
-  }
-  QByteArray body = f.readAll();
-  send_http_response(sock, 200, "OK", mime_type_for(full_path), method == "HEAD" ? QByteArray() : body);
-}
-
-void DaemonServer::on_new_ws_connection()
-{
-  while (auto * ws = ws_server_.nextPendingConnection()) {
-    clients_.insert(ws, true); // binary spectrum enabled by default
-    connect(ws, &QWebSocket::textMessageReceived, this, &DaemonServer::on_text_message);
-    connect(ws, &QWebSocket::disconnected, this, &DaemonServer::on_client_disconnected);
-    Q_EMIT log_message(QStringLiteral("Client connected: %1:%2 (total=%3)")
-                           .arg(ws->peerAddress().toString()).arg(ws->peerPort()).arg(clients_.size()));
+  while (auto * sock = server_.nextPendingConnection()) {
+    clients_.insert(sock, ClientState{});
+    connect(sock, &QLocalSocket::readyRead, this, &DaemonServer::on_ready_read);
+    connect(sock, &QLocalSocket::disconnected, this, &DaemonServer::on_client_disconnected);
+    Q_EMIT log_message(QStringLiteral("Local client connected (total=%1)").arg(clients_.size()));
+    if (sock->bytesAvailable() > 0) {
+      process_client_data(sock);
+    }
   }
 }
 
 void DaemonServer::on_client_disconnected()
 {
-  auto * ws = qobject_cast<QWebSocket *>(sender());
-  if (!ws) return;
-  clients_.remove(ws);
-  Q_EMIT log_message(QStringLiteral("Client disconnected: %1:%2 (total=%3)")
-                         .arg(ws->peerAddress().toString()).arg(ws->peerPort()).arg(clients_.size()));
-  ws->deleteLater();
+  auto * sock = qobject_cast<QLocalSocket *>(sender());
+  if (!sock) return;
+  clients_.remove(sock);
+  Q_EMIT log_message(QStringLiteral("Local client disconnected (total=%1)").arg(clients_.size()));
+  sock->deleteLater();
 }
 
-void DaemonServer::on_text_message(QString const& msg)
+void DaemonServer::on_ready_read()
 {
-  auto * ws = qobject_cast<QWebSocket *>(sender());
-  if (!ws) return;
-
-  QJsonParseError err;
-  QJsonDocument doc = QJsonDocument::fromJson(msg.toUtf8(), &err);
-  if (err.error != QJsonParseError::NoError || !doc.isObject()) {
-    send_rpc_error(ws, QJsonValue::Null, -32700, QStringLiteral("Parse error: %1").arg(err.errorString()));
-    return;
-  }
-  handle_rpc(ws, doc.object());
+  auto * sock = qobject_cast<QLocalSocket *>(sender());
+  if (sock) process_client_data(sock);
 }
 
-void DaemonServer::send_rpc_result(QWebSocket * client, QJsonValue const& id, QJsonValue const& result)
+void DaemonServer::process_client_data(QLocalSocket * sock)
+{
+  if (!sock || !clients_.contains(sock)) return;
+
+  auto & st = clients_[sock];
+  st.rx_buf.append(sock->readAll());
+
+  while (st.rx_buf.size() >= 5) {
+    quint32 len = qFromLittleEndian<quint32>(reinterpret_cast<uchar const *>(st.rx_buf.constData()));
+    quint8 ftype = static_cast<quint8>(st.rx_buf[4]);
+    if (len > kMaxFrameBytes) {
+      Q_EMIT log_message(QStringLiteral("Closing client: frame too large (%1 bytes)").arg(len));
+      sock->disconnectFromServer();
+      return;
+    }
+    if (static_cast<quint32>(st.rx_buf.size() - 5) < len) {
+      break; // wait for complete frame
+    }
+    QByteArray payload = st.rx_buf.mid(5, static_cast<int>(len));
+    st.rx_buf.remove(0, 5 + static_cast<int>(len));
+
+    if (ftype == kFrameJson) {
+      QJsonParseError err;
+      QJsonDocument doc = QJsonDocument::fromJson(payload, &err);
+      if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        send_rpc_error(sock, QJsonValue::Null, -32700, QStringLiteral("Parse error: %1").arg(err.errorString()));
+      } else {
+        handle_rpc(sock, doc.object());
+      }
+    }
+  }
+}
+
+void DaemonServer::send_frame(QLocalSocket * client, quint8 frame_type, QByteArray const& payload)
+{
+  if (!client || client->state() != QLocalSocket::ConnectedState) return;
+  // Avoid unbounded write buffer growth if a client stalls
+  if (frame_type == kFrameSpectrum && client->bytesToWrite() > 65536) return;
+
+  char hdr[5];
+  qToLittleEndian<quint32>(static_cast<quint32>(payload.size()), reinterpret_cast<uchar *>(hdr));
+  hdr[4] = static_cast<char>(frame_type);
+  client->write(hdr, 5);
+  client->write(payload);
+}
+
+void DaemonServer::send_rpc_result(QLocalSocket * client, QJsonValue const& id, QJsonValue const& result)
 {
   QJsonObject resp {
     {QStringLiteral("jsonrpc"), QStringLiteral("2.0")},
     {QStringLiteral("id"), id},
     {QStringLiteral("result"), result}
   };
-  client->sendTextMessage(QString::fromUtf8(QJsonDocument(resp).toJson(QJsonDocument::Compact)));
+  send_frame(client, kFrameJson, QJsonDocument(resp).toJson(QJsonDocument::Compact));
 }
 
-void DaemonServer::send_rpc_error(QWebSocket * client, QJsonValue const& id, int code, QString const& message)
+void DaemonServer::send_rpc_error(QLocalSocket * client, QJsonValue const& id, int code, QString const& message)
 {
   QJsonObject errObj {
     {QStringLiteral("code"), code},
@@ -258,7 +161,7 @@ void DaemonServer::send_rpc_error(QWebSocket * client, QJsonValue const& id, int
     {QStringLiteral("id"), id},
     {QStringLiteral("error"), errObj}
   };
-  client->sendTextMessage(QString::fromUtf8(QJsonDocument(resp).toJson(QJsonDocument::Compact)));
+  send_frame(client, kFrameJson, QJsonDocument(resp).toJson(QJsonDocument::Compact));
 }
 
 void DaemonServer::broadcast_notification(QString const& method, QJsonObject const& params)
@@ -269,13 +172,13 @@ void DaemonServer::broadcast_notification(QString const& method, QJsonObject con
     {QStringLiteral("method"), method},
     {QStringLiteral("params"), params}
   };
-  QString payload = QString::fromUtf8(QJsonDocument(note).toJson(QJsonDocument::Compact));
-  for (auto it = clients_.cbegin(); it != clients_.cend(); ++it) {
-    it.key()->sendTextMessage(payload);
+  QByteArray payload = QJsonDocument(note).toJson(QJsonDocument::Compact);
+  for (auto it = clients_.begin(); it != clients_.end(); ++it) {
+    send_frame(it.key(), kFrameJson, payload);
   }
 }
 
-void DaemonServer::handle_rpc(QWebSocket * client, QJsonObject const& req)
+void DaemonServer::handle_rpc(QLocalSocket * client, QJsonObject const& req)
 {
   QJsonValue id = req.value(QStringLiteral("id"));
   QString method = req.value(QStringLiteral("method")).toString();
@@ -302,8 +205,9 @@ void DaemonServer::handle_rpc(QWebSocket * client, QJsonObject const& req)
     QJsonObject st = engine_->status_json();
     st.insert(QStringLiteral("clients"), clients_.size());
     st.insert(QStringLiteral("daemon"), QStringLiteral("forkedjtxd"));
-    st.insert(QStringLiteral("version"), QStringLiteral("0.4.0"));
-    st.insert(QStringLiteral("spectrum_subscribed"), clients_.value(client, true));
+    st.insert(QStringLiteral("version"), QStringLiteral("0.5.0"));
+    st.insert(QStringLiteral("transport"), QStringLiteral("unix"));
+    st.insert(QStringLiteral("spectrum_subscribed"), clients_.value(client).spectrum_subscribed);
     send_rpc_result(client, id, st);
     return;
   }
@@ -429,7 +333,7 @@ void DaemonServer::handle_rpc(QWebSocket * client, QJsonObject const& req)
 
   if (method == QLatin1String("spectrum.subscribe")) {
     bool enable = params.value(QStringLiteral("enable")).toBool(true);
-    clients_[client] = enable;
+    clients_[client].spectrum_subscribed = enable;
     send_rpc_result(client, id, QJsonObject {{QStringLiteral("subscribed"), enable}});
     return;
   }
@@ -473,9 +377,9 @@ void DaemonServer::on_spectrum_frame(QByteArray const& bins_u8, float df_hz, flo
   std::memcpy(dst + 14, &max_x10, 2);
   std::memcpy(dst + 16, bins_u8.constData(), static_cast<size_t>(bins_u8.size()));
 
-  for (auto it = clients_.cbegin(); it != clients_.cend(); ++it) {
-    if (it.value()) {
-      it.key()->sendBinaryMessage(frame);
+  for (auto it = clients_.begin(); it != clients_.end(); ++it) {
+    if (it.value().spectrum_subscribed) {
+      send_frame(it.key(), kFrameSpectrum, frame);
     }
   }
 }

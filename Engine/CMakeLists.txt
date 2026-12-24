@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(forkedjtx_engine VERSION 0.4.0 LANGUAGES C CXX)
+project(forkedjtx_engine VERSION 0.5.0 LANGUAGES C CXX)
 
 if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(FATAL_ERROR "forkedjtx targets Linux only (detected: ${CMAKE_SYSTEM_NAME})")
@@ -12,16 +12,16 @@ set(CMAKE_AUTOMOC ON)
 set(ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/..")
 
 include(GenerateExportHeader)
-find_package(Qt5 REQUIRED COMPONENTS Core Multimedia Network SerialPort WebSockets)
+find_package(Qt5 REQUIRED COMPONENTS Core Multimedia Network SerialPort)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(HAMLIB REQUIRED IMPORTED_TARGET hamlib)
 pkg_check_modules(FFTW3F REQUIRED IMPORTED_TARGET fftw3f)
 
 set(PROJECT_VERSION_MAJOR 0)
-set(PROJECT_VERSION_MINOR 3)
+set(PROJECT_VERSION_MINOR 5)
 set(PROJECT_VERSION_PATCH 0)
 set(PROJECT_VERSION_TWEAK 0)
-set(BUILD_TYPE_REVISION "forkedjtx-phase3")
+set(BUILD_TYPE_REVISION "forkedjtx")
 set(CMAKE_PROJECT_NAME "forkedjtx")
 set(PROJECT_NAME "forkedjtx")
 set(HAVE_HAMLIB_OLD_CACHING 0)
@@ -106,5 +106,4 @@ add_executable(forkedjtxd
 )
 target_link_libraries(forkedjtxd PRIVATE
   forkedjtx_engine
-  Qt5::WebSockets
 )

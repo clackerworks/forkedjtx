@@ -1,16 +1,14 @@
 #include <csignal>
-#include "Logger.hpp" 
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDir>
-#include <QFileInfo>
-#include <QHostAddress>
 #include <QSettings>
 #include <QTextStream>
 
 #include "DaemonServer.hpp"
 #include "EngineConfig.hpp"
 #include "ForkedJTXEngine.hpp"
+#include "Logger.hpp"
 #include "Radio.hpp"
 #include "Transceiver/Transceiver.hpp"
 #include "Transceiver/TransceiverFactory.hpp"
@@ -40,25 +38,6 @@ static void register_metatypes()
   qRegisterMetaTypeStreamOperators<TransceiverFactory::SplitMode>("TransceiverFactory::SplitMode");
 }
 
-static QString find_web_dir(QString const& explicit_dir)
-{
-  if (!explicit_dir.isEmpty() && QFileInfo(explicit_dir).isDir()) {
-    return QFileInfo(explicit_dir).canonicalFilePath();
-  }
-  QStringList candidates {
-    QCoreApplication::applicationDirPath() + QStringLiteral("/web"),
-    QCoreApplication::applicationDirPath() + QStringLiteral("/../web"),
-    QDir::currentPath() + QStringLiteral("/web"),
-    QDir::homePath() + QStringLiteral("/src/forkedjtx/web")
-  };
-  for (auto const& c : candidates) {
-    if (QFileInfo(c + QStringLiteral("/index.html")).isFile()) {
-      return QFileInfo(c).canonicalFilePath();
-    }
-  }
-  return QString();
-}
-
 int main(int argc, char *argv[])
 {
   QCoreApplication app(argc, argv);
@@ -67,21 +46,18 @@ int main(int argc, char *argv[])
   std::signal(SIGTERM, handle_signal);
 
   app.setApplicationName(QStringLiteral("forkedjtxd"));
-  app.setApplicationVersion(QStringLiteral("0.4.0"));
+  app.setApplicationVersion(QStringLiteral("0.5.0"));
   register_metatypes();
 
   QCommandLineParser parser;
   parser.setApplicationDescription(
-      QStringLiteral("Headless weak-signal digital-mode daemon (HTTP Web UI + WebSocket JSON-RPC + binary FFT waterfall)"));
+      QStringLiteral("Headless weak-signal digital-mode daemon (UNIX domain socket JSON-RPC + binary FFT waterfall)"));
   parser.addHelpOption();
   parser.addVersionOption();
 
-  QCommandLineOption bindOpt(QStringList() << "b" << "bind",
-      QStringLiteral("Bind address (default: 0.0.0.0)"), QStringLiteral("addr"), QStringLiteral("0.0.0.0"));
-  QCommandLineOption portOpt(QStringList() << "p" << "port",
-      QStringLiteral("HTTP + WebSocket port (default: 7373)"), QStringLiteral("port"), QStringLiteral("7373"));
-  QCommandLineOption webOpt(QStringLiteral("web-dir"),
-      QStringLiteral("Static Web UI directory (auto-detected if omitted)"), QStringLiteral("path"));
+  QCommandLineOption sockOpt(QStringList() << "s" << "socket",
+      QStringLiteral("UNIX domain socket path (default: /tmp/forkedjtxd.sock)"),
+      QStringLiteral("path"), QStringLiteral("/tmp/forkedjtxd.sock"));
   QCommandLineOption cfgOpt(QStringList() << "c" << "config",
       QStringLiteral("INI config path"), QStringLiteral("path"),
       QDir::homePath() + QStringLiteral("/.config/WSJT-X.ini"));
@@ -100,11 +76,9 @@ int main(int argc, char *argv[])
   QCommandLineOption noAutostartOpt(QStringLiteral("no-autostart"),
       QStringLiteral("Start daemon without starting RX engine automatically"));
   QCommandLineOption verboseOpt(QStringLiteral("verbose"),
-      QStringLiteral("Enable verbose Hamlib/Boost trace logging"));
+      QStringLiteral("Enable verbose Hamlib/CAT trace logging"));
 
-  parser.addOption(bindOpt);
-  parser.addOption(portOpt);
-  parser.addOption(webOpt);
+  parser.addOption(sockOpt);
   parser.addOption(cfgOpt);
   parser.addOption(modeOpt);
   parser.addOption(depthOpt);
@@ -148,22 +122,20 @@ int main(int argc, char *argv[])
   });
 
   forkedjtx::DaemonServer daemon(&engine);
-  daemon.set_web_dir(find_web_dir(parser.value(webOpt)));
   QObject::connect(&daemon, &forkedjtx::DaemonServer::log_message, &app, [&](QString const& m) {
     err << "[daemon] " << m << Qt::endl;
   });
-
-  QHostAddress bind_addr(parser.value(bindOpt));
-  quint16 port = static_cast<quint16>(parser.value(portOpt).toUInt());
-  if (!daemon.listen(bind_addr, port)) {
-    return 1;
-  }
 
   if (!parser.isSet(noAutostartOpt)) {
     if (!engine.start()) {
       err << "[error] Engine autostart failed" << Qt::endl;
       return 1;
     }
+  }
+
+  if (!daemon.listen(parser.value(sockOpt))) {
+    engine.stop();
+    return 1;
   }
 
   int rc = app.exec();
