@@ -332,16 +332,16 @@ bool ForkedJTXEngine::start()
   detector_.setTRPeriod(tr_period_);
   detector_.setBlockSize(samples_per_fft_);
 
-  cached_audio_inputs_ = EngineConfig::available_audio_devices(QAudio::AudioInput);
-  cached_audio_outputs_ = EngineConfig::available_audio_devices(QAudio::AudioOutput);
+  cached_audio_inputs_ = EngineConfig::available_audio_inputs();
+  cached_audio_outputs_ = EngineConfig::available_audio_outputs();
 
-  auto in_dev = config_->resolve_audio_input();
-  auto out_dev = config_->resolve_audio_output();
+  QString in_dev = config_->resolve_audio_input();
+  QString out_dev = config_->resolve_audio_output();
   sound_out_.setFormat(out_dev, config_->audio_output_channel() == AudioDevice::Mono ? 1u : 2u, 4096);
   sound_out_.resetAttenuation();
 
-  Q_EMIT status_message(QStringLiteral("Opening RX audio: %1 (ch=%2)")
-                            .arg(in_dev.deviceName())
+  Q_EMIT status_message(QStringLiteral("Opening RX audio (ALSA): %1 (ch=%2)")
+                            .arg(in_dev)
                             .arg(static_cast<int>(config_->audio_input_channel())));
   sound_in_.start(in_dev, -1, &detector_, 4u, config_->audio_input_channel());
 

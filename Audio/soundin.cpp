@@ -1,214 +1,136 @@
 #include "soundin.h"
 
-#include <cstdlib>
-#include <cmath>
-#include <iomanip>
-#include <QAudioDeviceInfo>
-#include <QAudioFormat>
-#include <QAudioInput>
-#include <QSysInfo>
-#include <QDebug>
+#include <alsa/asoundlib.h>
+#include <QMetaObject>
+#include <vector>
 
 #include "Logger.hpp"
 
-#include "moc_soundin.cpp"
-
-bool SoundInput::checkStream ()
+SoundInput::SoundInput (QObject * parent)
+  : QObject {parent}
 {
-  bool result (false);
-  if (m_stream)
-    {
-      switch (m_stream->error ())
-        {
-        case QAudio::OpenError:
-          Q_EMIT error (tr ("An error opening the audio input device has occurred."));
-          break;
-
-        case QAudio::IOError:
-          Q_EMIT error (tr ("An error occurred during read from the audio input device."));
-          break;
-
-        // case QAudio::UnderrunError:
-        //   Q_EMIT error (tr ("Audio data not being fed to the audio input device fast enough."));
-        //   break;
-
-        case QAudio::FatalError:
-          Q_EMIT error (tr ("Non-recoverable error, audio input device not usable at this time."));
-          break;
-
-        case QAudio::UnderrunError: // TODO G4WJS: stop ignoring this
-                                    // when we find the cause on macOS
-        case QAudio::NoError:
-          result = true;
-          break;
-        }
-    }
-  return result;
-}
-
-void SoundInput::start(QAudioDeviceInfo const& device, int framesPerBuffer, AudioDevice * sink
-                       , unsigned downSampleFactor, AudioDevice::Channel channel)
-{
-  Q_ASSERT (sink);
-
-  stop ();
-
-  m_sink = sink;
-
-  QAudioFormat format (device.preferredFormat());
-//  qDebug () << "Preferred audio input format:" << format;
-  format.setChannelCount (AudioDevice::Mono == channel ? 1 : 2);
-  format.setCodec ("audio/pcm");
-  format.setSampleRate (12000 * downSampleFactor);
-  format.setSampleType (QAudioFormat::SignedInt);
-  format.setSampleSize (16);
-  format.setByteOrder (QAudioFormat::Endian (QSysInfo::ByteOrder));
-  if (!format.isValid ())
-    {
-      Q_EMIT error (tr ("Requested input audio format is not valid."));
-      return;
-    }
-  else if (!device.isFormatSupported (format))
-    {
-//      qDebug () << "Nearest supported audio format:" << device.nearestFormat (format);
-      Q_EMIT error (tr ("Requested input audio format is not supported on device."));
-      return;
-    }
-  // qDebug () << "Selected audio input format:" << format;
-
-  m_stream.reset (new QAudioInput {device, format});
-  if (!checkStream ())
-    {
-      return;
-    }
-
-  connect (m_stream.data(), &QAudioInput::stateChanged, this, &SoundInput::handleStateChanged);
-  connect (m_stream.data(), &QAudioInput::notify, [this] () {checkStream ();});
-
-  //qDebug () << "SoundIn default buffer size (bytes):" << m_stream->bufferSize () << "period size:" << m_stream->periodSize ();
-  // the Windows MME version of QAudioInput uses 1/5 of the buffer
-  // size for period size other platforms seem to optimize themselves
-  if (framesPerBuffer > 0)
-    {
-      m_stream->setBufferSize (m_stream->format ().bytesForFrames (framesPerBuffer));
-    }
-  if (m_sink->initialize (QIODevice::WriteOnly, channel))
-    {
-      m_stream->start (sink);
-      checkStream ();
-      cummulative_lost_usec_ = -1;
-//      LOG_DEBUG ("Selected buffer size (bytes): " << m_stream->bufferSize () << " period size: " << m_stream->periodSize ());
-    }
-  else
-    {
-      Q_EMIT error (tr ("Failed to initialize audio sink device"));
-    }
-}
-
-void SoundInput::suspend ()
-{
-  if (m_stream)
-    {
-      m_stream->suspend ();
-      checkStream ();
-    }
-}
-
-void SoundInput::resume ()
-{
-//  qDebug() << "Resume" << fmod(0.001*QDateTime::currentMSecsSinceEpoch(),6.0);
-  if (m_sink)
-    {
-      m_sink->reset ();
-    }
-
-  if (m_stream)
-    {
-      m_stream->resume ();
-      checkStream ();
-    }
-}
-
-void SoundInput::handleStateChanged (QAudio::State newState)
-{
-  switch (newState)
-    {
-    case QAudio::IdleState:
-      Q_EMIT status (tr ("Idle"));
-      break;
-
-    case QAudio::ActiveState:
-      reset (false);
-      Q_EMIT status (tr ("Receiving"));
-      break;
-
-    case QAudio::SuspendedState:
-      Q_EMIT status (tr ("Suspended"));
-      break;
-
-#if QT_VERSION >= QT_VERSION_CHECK (5, 10, 0)
-    case QAudio::InterruptedState:
-      Q_EMIT status (tr ("Interrupted"));
-      break;
-#endif
-
-    case QAudio::StoppedState:
-      if (!checkStream ())
-        {
-          Q_EMIT status (tr ("Error"));
-        }
-      else
-        {
-          Q_EMIT status (tr ("Stopped"));
-        }
-      break;
-    }
-}
-
-void SoundInput::reset (bool report_dropped_frames)
-{
-  if (m_stream)
-    {
-      auto elapsed_usecs = m_stream->elapsedUSecs ();
-      while (std::abs (elapsed_usecs - m_stream->processedUSecs ())
-             > 24 * 60 * 60 * 500000ll) // half day
-        {
-          // QAudioInput::elapsedUSecs() wraps after 24 hours
-          elapsed_usecs += 24 * 60 * 60 * 1000000ll;
-        }
-      // don't report first time as we don't yet known latency
-      if (cummulative_lost_usec_ != std::numeric_limits<qint64>::min () && report_dropped_frames)
-        {
-          auto lost_usec = elapsed_usecs - m_stream->processedUSecs () - cummulative_lost_usec_;
-      // disable log warnings on dropped audio for now, as detection is not reliable
-//          if (std::abs (lost_usec) > 48000 / 5)
-//            {
-//              LOG_WARN ("Detected dropped audio source samples: "
-//                        << m_stream->format ().framesForDuration (lost_usec)
-//                        << " (" << std::setprecision (4) << lost_usec / 1.e6 << " S)");
-//            }
-//          else if (std::abs (lost_usec) > 5 * 48000)
-          if (std::abs (lost_usec) > 5 * 48000)
-            {
-              LOG_ERROR ("Detected excessive dropped audio source samples: "
-                        << m_stream->format ().framesForDuration (lost_usec)
-                         << " (" << std::setprecision (4) << lost_usec / 1.e6 << " S)");
-            }
-        }
-      cummulative_lost_usec_ = elapsed_usecs - m_stream->processedUSecs ();
-    }
-}
-
-void SoundInput::stop()
-{
-  if (m_stream)
-    {
-      m_stream->stop ();
-    }
-  m_stream.reset ();
 }
 
 SoundInput::~SoundInput ()
 {
   stop ();
+}
+
+void SoundInput::start (QString const& deviceName, int /*framesPerBuffer*/, AudioDevice * sink,
+                        unsigned downSampleFactor, AudioDevice::Channel channel)
+{
+  Q_ASSERT (sink);
+  stop ();
+
+  m_sink = sink;
+  if (!m_sink->initialize (QIODevice::WriteOnly, channel))
+    {
+      Q_EMIT error (tr ("Failed to initialize audio sink device"));
+      return;
+    }
+
+  unsigned channels = (AudioDevice::Mono == channel) ? 1u : 2u;
+  unsigned sample_rate = 12000u * downSampleFactor;
+  QString dev = deviceName.trimmed ().isEmpty () ? QStringLiteral ("default") : deviceName.trimmed ();
+
+  m_suspended.store (false, std::memory_order_relaxed);
+  m_running.store (true, std::memory_order_relaxed);
+  m_thread = std::thread (&SoundInput::capture_loop, this, dev, sample_rate, channels);
+}
+
+void SoundInput::capture_loop (QString device_name, unsigned sample_rate, unsigned channels)
+{
+  snd_pcm_t * pcm = nullptr;
+  QByteArray dev_bytes = device_name.toLocal8Bit ();
+  int rc = snd_pcm_open (&pcm, dev_bytes.constData (), SND_PCM_STREAM_CAPTURE, 0);
+  if (rc < 0)
+    {
+      QString msg = QStringLiteral ("ALSA capture open failed (%1): %2")
+                        .arg (device_name, QString::fromLocal8Bit (snd_strerror (rc)));
+      m_running.store (false, std::memory_order_relaxed);
+      QMetaObject::invokeMethod (this, [this, msg]() { Q_EMIT error (msg); }, Qt::QueuedConnection);
+      return;
+    }
+
+  // 100 ms latency target with ALSA soft resampling & format conversion (handles QDX S24_3LE -> S16_LE)
+  rc = snd_pcm_set_params (pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
+                           channels, sample_rate, 1, 100000);
+  if (rc < 0)
+    {
+      QString msg = QStringLiteral ("ALSA capture set_params failed (%1 @ %2 Hz ch=%3): %4")
+                        .arg (device_name).arg (sample_rate).arg (channels)
+                        .arg (QString::fromLocal8Bit (snd_strerror (rc)));
+      snd_pcm_close (pcm);
+      m_running.store (false, std::memory_order_relaxed);
+      QMetaObject::invokeMethod (this, [this, msg]() { Q_EMIT error (msg); }, Qt::QueuedConnection);
+      return;
+    }
+
+  QMetaObject::invokeMethod (this, [this]() { Q_EMIT status (tr ("Receiving")); }, Qt::QueuedConnection);
+
+  constexpr snd_pcm_uframes_t kPeriodFrames = 2048; // ~42.6 ms at 48 kHz
+  const size_t bytes_per_frame = channels * sizeof (qint16);
+  std::vector<char> buf (kPeriodFrames * bytes_per_frame);
+
+  while (m_running.load (std::memory_order_relaxed))
+    {
+      snd_pcm_sframes_t n = snd_pcm_readi (pcm, buf.data (), kPeriodFrames);
+      if (n < 0)
+        {
+          if (!m_running.load (std::memory_order_relaxed)) break;
+          int rec = snd_pcm_recover (pcm, static_cast<int> (n), 1);
+          if (rec < 0)
+            {
+              QString msg = QStringLiteral ("ALSA capture read error: %1")
+                                .arg (QString::fromLocal8Bit (snd_strerror (rec)));
+              QMetaObject::invokeMethod (this, [this, msg]() { Q_EMIT error (msg); }, Qt::QueuedConnection);
+              break;
+            }
+          continue;
+        }
+      if (n > 0 && !m_suspended.load (std::memory_order_relaxed))
+        {
+          QByteArray chunk (buf.data (), static_cast<int> (static_cast<size_t> (n) * bytes_per_frame));
+          QMetaObject::invokeMethod (this, [this, chunk]() { deliver_chunk (chunk); }, Qt::QueuedConnection);
+        }
+    }
+
+  snd_pcm_drop (pcm);
+  snd_pcm_close (pcm);
+}
+
+void SoundInput::deliver_chunk (QByteArray const& chunk)
+{
+  if (!m_running.load (std::memory_order_relaxed) || !m_sink || !m_sink->isOpen ()) return;
+  m_sink->write (chunk);
+}
+
+void SoundInput::suspend ()
+{
+  m_suspended.store (true, std::memory_order_relaxed);
+  Q_EMIT status (tr ("Suspended"));
+}
+
+void SoundInput::resume ()
+{
+  if (m_sink) m_sink->reset ();
+  m_suspended.store (false, std::memory_order_relaxed);
+  Q_EMIT status (tr ("Receiving"));
+}
+
+void SoundInput::reset (bool /*report_dropped_frames*/)
+{
+}
+
+void SoundInput::stop ()
+{
+  bool was_running = m_running.exchange (false, std::memory_order_relaxed);
+  if (m_thread.joinable ())
+    {
+      m_thread.join ();
+    }
+  if (was_running)
+    {
+      Q_EMIT status (tr ("Stopped"));
+    }
 }

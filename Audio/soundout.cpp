@@ -1,216 +1,164 @@
 #include "soundout.h"
 
-#include <QDateTime>
-#include <QAudioDeviceInfo>
-#include <QAudioOutput>
-#include <QSysInfo>
-#include <qmath.h>
-#include <QDebug>
+#include <alsa/asoundlib.h>
+#include <cmath>
+#include <cstring>
+#include <QIODevice>
+#include <QMetaObject>
+#include <vector>
 
-#include "Logger.hpp"
-#include "Audio/AudioDevice.hpp"
-
-#include "moc_soundout.cpp"
-
-bool SoundOutput::checkStream () const
+SoundOutput::SoundOutput (QObject * parent)
+  : QObject {parent}
 {
-  bool result {false};
-
-  Q_ASSERT_X (m_stream, "SoundOutput", "programming error");
-  if (m_stream) {
-    switch (m_stream->error ())
-      {
-      case QAudio::OpenError:
-        Q_EMIT error (tr ("An error opening the audio output device has occurred."));
-        break;
-
-      case QAudio::IOError:
-        Q_EMIT error (tr ("An error occurred during write to the audio output device."));
-        break;
-
-      case QAudio::UnderrunError:
-        Q_EMIT error (tr ("Audio data not being fed to the audio output device fast enough."));
-        break;
-
-      case QAudio::FatalError:
-        Q_EMIT error (tr ("Non-recoverable error, audio output device not usable at this time."));
-        break;
-
-      case QAudio::NoError:
-        result = true;
-        break;
-      }
-  }
-  return result;
 }
 
-void SoundOutput::setFormat (QAudioDeviceInfo const& device, unsigned channels, int frames_buffered)
+SoundOutput::~SoundOutput ()
+{
+  stop ();
+}
+
+void SoundOutput::setFormat (QString const& deviceName, unsigned channels, int frames_buffered)
 {
   Q_ASSERT (0 < channels && channels < 3);
-  m_device = device;
+  m_deviceName = deviceName.trimmed ().isEmpty () ? QStringLiteral ("default") : deviceName.trimmed ();
   m_channels = channels;
   m_framesBuffered = frames_buffered;
 }
 
 void SoundOutput::restart (QIODevice * source)
 {
-  if (!m_device.isNull ())
+  stop ();
+  if (!source) return;
+
+  QString dev = m_deviceName.isEmpty () ? QStringLiteral ("default") : m_deviceName;
+  m_suspended.store (false, std::memory_order_relaxed);
+  m_running.store (true, std::memory_order_relaxed);
+  m_thread = std::thread (&SoundOutput::playback_loop, this, dev, m_channels, source);
+}
+
+void SoundOutput::playback_loop (QString device_name, unsigned channels, QIODevice * source)
+{
+  snd_pcm_t * pcm = nullptr;
+  QByteArray dev_bytes = device_name.toLocal8Bit ();
+  int rc = snd_pcm_open (&pcm, dev_bytes.constData (), SND_PCM_STREAM_PLAYBACK, 0);
+  if (rc < 0)
     {
-      QAudioFormat format (m_device.preferredFormat ());
-      //  qDebug () << "Preferred audio output format:" << format;
-      format.setChannelCount (m_channels);
-      format.setCodec ("audio/pcm");
-      format.setSampleRate (48000);
-      format.setSampleType (QAudioFormat::SignedInt);
-      format.setSampleSize (16);
-      format.setByteOrder (QAudioFormat::Endian (QSysInfo::ByteOrder));
-      if (!format.isValid ())
+      QString msg = QStringLiteral ("ALSA playback open failed (%1): %2")
+                        .arg (device_name, QString::fromLocal8Bit (snd_strerror (rc)));
+      m_running.store (false, std::memory_order_relaxed);
+      QMetaObject::invokeMethod (this, [this, msg]() { Q_EMIT error (msg); }, Qt::QueuedConnection);
+      return;
+    }
+
+  rc = snd_pcm_set_params (pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
+                           channels, 48000u, 1, 100000);
+  if (rc < 0)
+    {
+      QString msg = QStringLiteral ("ALSA playback set_params failed (%1): %2")
+                        .arg (device_name, QString::fromLocal8Bit (snd_strerror (rc)));
+      snd_pcm_close (pcm);
+      m_running.store (false, std::memory_order_relaxed);
+      QMetaObject::invokeMethod (this, [this, msg]() { Q_EMIT error (msg); }, Qt::QueuedConnection);
+      return;
+    }
+
+  QMetaObject::invokeMethod (this, [this]() { Q_EMIT status (tr ("Playing")); }, Qt::QueuedConnection);
+
+  constexpr snd_pcm_uframes_t kChunkFrames = 1024;
+  const size_t bytes_per_frame = channels * sizeof (qint16);
+  std::vector<qint16> samples (kChunkFrames * channels);
+
+  while (m_running.load (std::memory_order_relaxed))
+    {
+      if (m_suspended.load (std::memory_order_relaxed))
         {
-          Q_EMIT error (tr ("Requested output audio format is not valid."));
-        }
-      else if (!m_device.isFormatSupported (format))
-        {
-          Q_EMIT error (tr ("Requested output audio format is not supported on device."));
+          std::memset (samples.data (), 0, samples.size () * sizeof (qint16));
         }
       else
         {
-          // qDebug () << "Selected audio output format:" << format;
-          m_stream.reset (new QAudioOutput (m_device, format));
-          checkStream ();
-          m_stream->setVolume (m_volume);
-          m_stream->setNotifyInterval(1000);
-          error_ = false;
-
-          connect (m_stream.data(), &QAudioOutput::stateChanged, this, &SoundOutput::handleStateChanged);
-          connect (m_stream.data(), &QAudioOutput::notify, [this] () {checkStream ();});
-
-          //      qDebug() << "A" << m_volume << m_stream->notifyInterval();
+          qint64 got = source->read (reinterpret_cast<char *> (samples.data ()),
+                                     static_cast<qint64> (kChunkFrames * bytes_per_frame));
+          if (got <= 0)
+            {
+              break;
+            }
+          size_t got_samples = static_cast<size_t> (got) / sizeof (qint16);
+          if (got_samples < samples.size ())
+            {
+              std::memset (samples.data () + got_samples, 0,
+                           (samples.size () - got_samples) * sizeof (qint16));
+            }
+          double vol = m_volume.load (std::memory_order_relaxed);
+          if (vol < 0.9999)
+            {
+              for (size_t i = 0; i < got_samples; ++i)
+                {
+                  samples[i] = static_cast<qint16> (std::lround (samples[i] * vol));
+                }
+            }
         }
-    }
-  if (!m_stream)
-    {
-      if (!error_)
+
+      snd_pcm_sframes_t written = snd_pcm_writei (pcm, samples.data (), kChunkFrames);
+      if (written < 0)
         {
-          error_ = true;        // only signal error once
-          Q_EMIT error (tr ("No audio output device configured."));
+          if (!m_running.load (std::memory_order_relaxed)) break;
+          int rec = snd_pcm_recover (pcm, static_cast<int> (written), 1);
+          if (rec < 0)
+            {
+              QString msg = QStringLiteral ("ALSA playback write error: %1")
+                                .arg (QString::fromLocal8Bit (snd_strerror (rec)));
+              QMetaObject::invokeMethod (this, [this, msg]() { Q_EMIT error (msg); }, Qt::QueuedConnection);
+              break;
+            }
         }
-      return;
-    }
-  else
-    {
-      error_ = false;
     }
 
-  // we have to set this before every start on the stream because the
-  // Windows implementation seems to forget the buffer size after a
-  // stop.
-  //qDebug () << "SoundOut default buffer size (bytes):" << m_stream->bufferSize () << "period size:" << m_stream->periodSize ();
-  if (m_framesBuffered > 0)
-    {
-      m_stream->setBufferSize (m_stream->format().bytesForFrames (m_framesBuffered));
-    }
-  m_stream->setCategory ("production");
-  m_stream->start (source);
-//  LOG_DEBUG ("Selected buffer size (bytes): " << m_stream->bufferSize () << " period size: " << m_stream->periodSize ());
+  snd_pcm_drop (pcm);
+  snd_pcm_close (pcm);
 }
 
 void SoundOutput::suspend ()
 {
-  if (m_stream && QAudio::ActiveState == m_stream->state ())
-    {
-      m_stream->suspend ();
-      checkStream ();
-    }
+  m_suspended.store (true, std::memory_order_relaxed);
+  Q_EMIT status (tr ("Suspended"));
 }
 
 void SoundOutput::resume ()
 {
-  if (m_stream && QAudio::SuspendedState == m_stream->state ())
-    {
-      m_stream->resume ();
-      checkStream ();
-    }
+  m_suspended.store (false, std::memory_order_relaxed);
+  Q_EMIT status (tr ("Playing"));
 }
 
 void SoundOutput::reset ()
 {
-  if (m_stream)
-    {
-      m_stream->reset ();
-      checkStream ();
-    }
 }
 
 void SoundOutput::stop ()
 {
-  if (m_stream)
+  bool was_running = m_running.exchange (false, std::memory_order_relaxed);
+  if (m_thread.joinable ())
     {
-      m_stream->reset ();
-      m_stream->stop ();
+      m_thread.join ();
     }
-#ifdef __APPLE__
-  // this code is here to help certain rigs not drop audio, however on Sequoia this causes audio to drop, so we don't do it!
-  if( QOperatingSystemVersion::current() < QOperatingSystemVersion(QOperatingSystemVersion::MacOS, 15) )
-  m_stream.reset ();
-#endif
+  if (was_running)
+    {
+      Q_EMIT status (tr ("Stopped"));
+    }
 }
 
 qreal SoundOutput::attenuation () const
 {
-  return -(20. * qLn (m_volume) / qLn (10.));
+  double vol = m_volume.load (std::memory_order_relaxed);
+  return (vol > 1.0e-6) ? (-20.0 * std::log10 (vol)) : 99.0;
 }
 
-void SoundOutput::setAttenuation (qreal a)
+void SoundOutput::setAttenuation (qreal dB)
 {
-  Q_ASSERT (0. <= a && a <= 999.);
-  m_volume = qPow(10.0, -a/20.0);
-  //  qDebug () << "SoundOut: attn = " << a << ", vol = " << m_volume;
-  if (m_stream)
-    {
-      m_stream->setVolume (m_volume);
-    }
+  double gain = std::pow (10.0, -0.05 * static_cast<double> (dB));
+  m_volume.store (qBound (0.0, gain, 1.0), std::memory_order_relaxed);
 }
 
 void SoundOutput::resetAttenuation ()
 {
-  m_volume = 1.;
-  if (m_stream)
-    {
-      m_stream->setVolume (m_volume);
-    }
-}
-
-void SoundOutput::handleStateChanged (QAudio::State newState)
-{
-  switch (newState)
-    {
-    case QAudio::IdleState:
-      Q_EMIT status (tr ("Idle"));
-      break;
-
-    case QAudio::ActiveState:
-      Q_EMIT status (tr ("Sending"));
-      break;
-
-    case QAudio::SuspendedState:
-      Q_EMIT status (tr ("Suspended"));
-      break;
-
-#if QT_VERSION >= QT_VERSION_CHECK (5, 10, 0)
-    case QAudio::InterruptedState:
-      Q_EMIT status (tr ("Interrupted"));
-      break;
-#endif
-
-    case QAudio::StoppedState:
-      if (!checkStream ())
-        {
-          Q_EMIT status (tr ("Error"));
-        }
-      else
-        {
-          Q_EMIT status (tr ("Stopped"));
-        }
-      break;
-    }
+  m_volume.store (1.0, std::memory_order_relaxed);
 }

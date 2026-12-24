@@ -2,37 +2,26 @@
 #ifndef SOUNDIN_H__
 #define SOUNDIN_H__
 
-#include <limits>
+#include <atomic>
+#include <thread>
+#include <QByteArray>
 #include <QObject>
-#include <QString>
-#include <QDateTime>
-#include <QScopedPointer>
 #include <QPointer>
-#include <QAudioInput>
+#include <QString>
 
 #include "Audio/AudioDevice.hpp"
 
-class QAudioDeviceInfo;
-class QAudioInput;
-
-// Gets audio data from sound sample source and passes it to a sink device
-class SoundInput
-  : public QObject
+// Direct Linux ALSA capture stream feeding an AudioDevice sink (zero QtMultimedia).
+class SoundInput : public QObject
 {
   Q_OBJECT;
 
 public:
-  SoundInput (QObject * parent = nullptr)
-    : QObject {parent}
-    , cummulative_lost_usec_ {std::numeric_limits<qint64>::min ()}
-  {
-  }
+  explicit SoundInput (QObject * parent = nullptr);
+  ~SoundInput () override;
 
-  ~SoundInput ();
-
-  // sink must exist from the start call until the next start call or
-  // stop call
-  Q_SLOT void start(QAudioDeviceInfo const&, int framesPerBuffer, AudioDevice * sink, unsigned downSampleFactor, AudioDevice::Channel = AudioDevice::Mono);
+  Q_SLOT void start (QString const& deviceName, int framesPerBuffer, AudioDevice * sink,
+                     unsigned downSampleFactor, AudioDevice::Channel = AudioDevice::Mono);
   Q_SLOT void suspend ();
   Q_SLOT void resume ();
   Q_SLOT void stop ();
@@ -42,14 +31,13 @@ public:
   Q_SIGNAL void status (QString message) const;
 
 private:
-  // used internally
-  Q_SLOT void handleStateChanged (QAudio::State);
+  void capture_loop (QString device_name, unsigned sample_rate, unsigned channels);
+  void deliver_chunk (QByteArray const& chunk);
 
-  bool checkStream ();
-
-  QScopedPointer<QAudioInput> m_stream;
   QPointer<AudioDevice> m_sink;
-  qint64 cummulative_lost_usec_;
+  std::atomic<bool> m_running {false};
+  std::atomic<bool> m_suspended {false};
+  std::thread m_thread;
 };
 
 #endif

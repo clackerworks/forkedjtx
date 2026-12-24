@@ -12,10 +12,11 @@ set(CMAKE_AUTOMOC ON)
 set(ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/..")
 
 include(GenerateExportHeader)
-find_package(Qt5 REQUIRED COMPONENTS Core Multimedia Network SerialPort)
+find_package(Qt5 REQUIRED COMPONENTS Core Network SerialPort)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(HAMLIB REQUIRED IMPORTED_TARGET hamlib)
 pkg_check_modules(FFTW3F REQUIRED IMPORTED_TARGET fftw3f)
+pkg_check_modules(ALSA REQUIRED IMPORTED_TARGET alsa)
 
 set(PROJECT_VERSION_MAJOR 0)
 set(PROJECT_VERSION_MINOR 5)
@@ -82,9 +83,9 @@ target_compile_options(forkedjtx_engine PRIVATE
 
 target_link_libraries(forkedjtx_engine PUBLIC
   Qt5::Core
-  Qt5::Multimedia
   Qt5::Network
   Qt5::SerialPort
+  PkgConfig::ALSA
   PkgConfig::HAMLIB
   PkgConfig::FFTW3F
 )

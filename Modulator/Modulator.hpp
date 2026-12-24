@@ -1,7 +1,6 @@
 #ifndef MODULATOR_HPP__
 #define MODULATOR_HPP__
 
-#include <QAudio>
 #include <QPointer>
 
 #include "Audio/AudioDevice.hpp"

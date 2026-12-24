@@ -3,8 +3,7 @@
 
 #include <QObject>
 #include <QString>
-#include <QAudio>
-#include <QAudioDeviceInfo>
+
 #include <QJsonObject>
 
 #include "Radio.hpp"
@@ -16,7 +15,7 @@ class QSettings;
 
 namespace forkedjtx {
 
-// Pure headless configuration store (QtCore + QtMultimedia only; zero QtWidgets/QtGui).
+// Pure headless configuration store (QtCore + ALSA; zero QtMultimedia/QtGui/QtWidgets).
 // Compatible with existing ~/.config/WSJT-X.ini [Configuration] keys.
 class EngineConfig final : public QObject
 {
@@ -68,9 +67,10 @@ public:
   AudioDevice::Channel audio_output_channel() const { return audio_out_channel_; }
   void set_audio_output_channel(AudioDevice::Channel ch);
 
-  QAudioDeviceInfo resolve_audio_input() const;
-  QAudioDeviceInfo resolve_audio_output() const;
-  static QStringList available_audio_devices(QAudio::Mode mode);
+  QString resolve_audio_input() const;
+  QString resolve_audio_output() const;
+  static QStringList available_audio_inputs();
+  static QStringList available_audio_outputs();
 
   // Engine / DSP / Spotting parameters
   qint32 rx_bandwidth() const { return rx_bandwidth_; }
@@ -99,7 +99,6 @@ Q_SIGNALS:
   void audio_output_changed(QString const& name, AudioDevice::Channel channel);
 
 private:
-  static QAudioDeviceInfo find_audio_device(QAudio::Mode mode, QString const& name);
   static QString channel_to_string(AudioDevice::Channel ch);
   static AudioDevice::Channel string_to_channel(QString const& s);
 

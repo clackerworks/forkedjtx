@@ -49,7 +49,7 @@ int main(int argc, char *argv[])
       QStringLiteral("path"),
       QDir::homePath() + QStringLiteral("/.config/WSJT-X.ini"));
   QCommandLineOption listAudioOpt(QStringLiteral("list-audio"),
-      QStringLiteral("List ALSA/QtMultimedia audio input and output devices and exit"));
+      QStringLiteral("List ALSA audio input and output devices and exit"));
   QCommandLineOption noRigOpt(QStringLiteral("no-rig"),
       QStringLiteral("Only print loaded config JSON and exit without opening the rig"));
   QCommandLineOption pttOpt(QStringLiteral("ptt-test"),
@@ -76,11 +76,11 @@ int main(int argc, char *argv[])
 
   if (parser.isSet(listAudioOpt)) {
     out << "=== Audio Inputs ===" << Qt::endl;
-    for (auto const& d : forkedjtx::EngineConfig::available_audio_devices(QAudio::AudioInput)) {
+    for (auto const& d : forkedjtx::EngineConfig::available_audio_inputs()) {
       out << "  " << d << Qt::endl;
     }
     out << "=== Audio Outputs ===" << Qt::endl;
-    for (auto const& d : forkedjtx::EngineConfig::available_audio_devices(QAudio::AudioOutput)) {
+    for (auto const& d : forkedjtx::EngineConfig::available_audio_outputs()) {
       out << "  " << d << Qt::endl;
     }
     return 0;

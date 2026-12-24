@@ -1,5 +1,9 @@
 #include "EngineConfig.hpp"
 
+#include <alsa/asoundlib.h>
+#include <cstdlib>
+#include <cstring>
+
 #include <cmath>
 #include <QSettings>
 #include <QStringList>
@@ -260,33 +264,52 @@ Radio::Frequency EngineConfig::remove_calibration(Radio::Frequency f) const
   return std::llround((static_cast<double>(f) - calibration_.intercept) / (1.0 + calibration_.slope_ppm / 1.0e6));
 }
 
-QAudioDeviceInfo EngineConfig::resolve_audio_input() const
-{
-  return find_audio_device(QAudio::AudioInput, sound_in_name_);
-}
-
-QAudioDeviceInfo EngineConfig::resolve_audio_output() const
-{
-  return find_audio_device(QAudio::AudioOutput, sound_out_name_);
-}
-
-QStringList EngineConfig::available_audio_devices(QAudio::Mode mode)
+namespace {
+QStringList enumerate_alsa_pcm(bool capture)
 {
   QStringList out;
-  for (auto const& dev : QAudioDeviceInfo::availableDevices(mode)) {
-    out << dev.deviceName();
+  void ** hints = nullptr;
+  if (snd_device_name_hint(-1, "pcm", &hints) != 0 || !hints) {
+    out << QStringLiteral("default");
+    return out;
   }
+  char const * reject = capture ? "Output" : "Input";
+  for (void ** p = hints; *p != nullptr; ++p) {
+    char * name = snd_device_name_get_hint(*p, "NAME");
+    char * ioid = snd_device_name_get_hint(*p, "IOID");
+    if (name && std::strcmp(name, "null") != 0) {
+      if (!ioid || std::strcmp(ioid, reject) != 0) {
+        QString qname = QString::fromLocal8Bit(name);
+        if (!out.contains(qname)) out << qname;
+      }
+    }
+    if (name) std::free(name);
+    if (ioid) std::free(ioid);
+  }
+  snd_device_name_free_hint(hints);
+  if (out.isEmpty()) out << QStringLiteral("default");
   return out;
 }
+} // namespace
 
-QAudioDeviceInfo EngineConfig::find_audio_device(QAudio::Mode mode, QString const& name)
+QString EngineConfig::resolve_audio_input() const
 {
-  for (auto const& dev : QAudioDeviceInfo::availableDevices(mode)) {
-    if (dev.deviceName() == name) return dev;
-  }
-  return mode == QAudio::AudioInput
-      ? QAudioDeviceInfo::defaultInputDevice()
-      : QAudioDeviceInfo::defaultOutputDevice();
+  return sound_in_name_.trimmed().isEmpty() ? QStringLiteral("default") : sound_in_name_.trimmed();
+}
+
+QString EngineConfig::resolve_audio_output() const
+{
+  return sound_out_name_.trimmed().isEmpty() ? QStringLiteral("default") : sound_out_name_.trimmed();
+}
+
+QStringList EngineConfig::available_audio_inputs()
+{
+  return enumerate_alsa_pcm(true);
+}
+
+QStringList EngineConfig::available_audio_outputs()
+{
+  return enumerate_alsa_pcm(false);
 }
 
 QString EngineConfig::channel_to_string(AudioDevice::Channel ch)
