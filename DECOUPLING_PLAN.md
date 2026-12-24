@@ -45,7 +45,7 @@ Move non-UI subsystems out of `MainWindow` (11,714 lines) into `Engine/ForkedJTX
 
 ---
 
-## Phase 4 — Thin Frontends
+## Phase 4 (Web UI Done) — Thin Frontends
 - **Web UI** (static HTML/JS served from `forkedjtxd` or nginx): Canvas waterfall, Band Activity / Rx Freq tables, QSO controls — eliminates TigerVNC completely on the Atom N270!
 - **TUI / CLI** (Python/curses or Go): ultra-light SSH control & monitoring.
 - **FLTK client**: optional native low-RAM desktop frontend talking to the exact same WebSocket/JSON-RPC API.

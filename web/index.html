@@ -1,0 +1,800 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>forkedjtx — Headless Digital Mode Console</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --panel-alt: #1c222b;
+    --border: #30363d;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #58a6ff;
+    --green: #3fb950;
+    --green-bg: rgba(63, 185, 80, 0.16);
+    --amber: #d29922;
+    --amber-bg: rgba(210, 153, 34, 0.16);
+    --red: #f85149;
+    --red-bg: rgba(248, 81, 73, 0.22);
+    --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--bg); color: var(--text);
+    font-family: var(--sans); font-size: 13px;
+  }
+  .app {
+    display: flex; flex-direction: column; height: 100vh; overflow: hidden;
+  }
+  /* Header / Control bar */
+  .topbar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--border);
+  }
+  .brand {
+    font-weight: 700; font-size: 15px; letter-spacing: 0.4px; color: var(--accent);
+    display: flex; align-items: center; gap: 6px;
+  }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+    border: 1px solid var(--border); background: var(--panel-alt); color: var(--muted);
+  }
+  .pill.ok { color: var(--green); border-color: rgba(63,185,80,0.4); background: var(--green-bg); }
+  .pill.warn { color: var(--amber); border-color: rgba(210,153,34,0.4); background: var(--amber-bg); }
+  .pill.tx { color: #fff; border-color: var(--red); background: var(--red); animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity: 0.72; } }
+
+  .freq-box {
+    font-family: var(--mono); font-size: 20px; font-weight: 700;
+    padding: 3px 10px; border-radius: 6px;
+    background: #090d12; border: 1px solid var(--border); color: #79c0ff;
+    letter-spacing: 0.5px; min-width: 165px; text-align: right;
+  }
+  .group { display: inline-flex; align-items: center; gap: 4px; }
+  button, select, input[type="number"], input[type="text"] {
+    background: var(--panel-alt); color: var(--text);
+    border: 1px solid var(--border); border-radius: 5px;
+    padding: 4px 8px; font-size: 12px; font-family: inherit;
+  }
+  button { cursor: pointer; font-weight: 500; transition: background 0.12s, border-color 0.12s; }
+  button:hover { background: #262e39; border-color: #484f58; }
+  button.active { background: rgba(88,166,255,0.22); border-color: var(--accent); color: #fff; }
+  button.btn-tune.active { background: var(--amber); border-color: var(--amber); color: #000; font-weight: 700; }
+  button.btn-halt { background: var(--red-bg); border-color: var(--red); color: #ff9492; font-weight: 700; }
+  button.btn-halt:hover { background: var(--red); color: #fff; }
+
+  .spacer { flex: 1; }
+  .clock-box {
+    display: flex; flex-direction: column; align-items: flex-end; gap: 3px; min-width: 130px;
+  }
+  .utc-text { font-family: var(--mono); font-size: 14px; font-weight: 600; }
+  .slot-bar { width: 130px; height: 6px; background: #090d12; border: 1px solid var(--border); border-radius: 3px; overflow: hidden; }
+  .slot-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.12s linear; }
+
+  /* Waterfall section */
+  .wf-section {
+    background: #090d12; border-bottom: 1px solid var(--border);
+    display: flex; flex-direction: column; flex: 0 0 auto;
+  }
+  .wf-toolbar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    padding: 5px 12px; background: var(--panel); border-bottom: 1px solid var(--border);
+    font-size: 12px; color: var(--muted);
+  }
+  .wf-toolbar label { display: inline-flex; align-items: center; gap: 5px; }
+  .wf-toolbar input[type="range"] { width: 85px; accent-color: var(--accent); }
+  .meter-wrap { display: inline-flex; align-items: center; gap: 6px; }
+  .meter-bar { width: 110px; height: 10px; background: #090d12; border: 1px solid var(--border); border-radius: 3px; overflow: hidden; position: relative; }
+  .meter-fill { height: 100%; width: 0%; background: var(--green); transition: width 0.12s linear; }
+  .meter-val { font-family: var(--mono); min-width: 52px; color: var(--text); }
+
+  .canvas-wrap {
+    position: relative; width: 100%; height: 220px; cursor: crosshair; user-select: none;
+  }
+  #wfCanvas { width: 100%; height: 100%; display: block; }
+
+  /* Decode panels */
+  .main-grid {
+    flex: 1 1 auto; min-height: 0;
+    display: grid; grid-template-columns: 1.45fr 1fr; gap: 1px;
+    background: var(--border);
+  }
+  @media (max-width: 900px) {
+    .main-grid { grid-template-columns: 1fr; grid-template-rows: 1.4fr 1fr; }
+  }
+  .pane {
+    display: flex; flex-direction: column; min-height: 0; background: var(--bg);
+  }
+  .pane-hdr {
+    display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+    background: var(--panel); border-bottom: 1px solid var(--border);
+    font-weight: 600; font-size: 12px;
+  }
+  .pane-body {
+    flex: 1 1 auto; overflow-y: auto; font-family: var(--mono); font-size: 12.5px;
+  }
+  table.decodes { width: 100%; border-collapse: collapse; }
+  table.decodes thead th {
+    position: sticky; top: 0; background: var(--panel-alt); color: var(--muted);
+    text-align: left; padding: 4px 8px; font-weight: 600; font-size: 11px;
+    border-bottom: 1px solid var(--border);
+  }
+  table.decodes tbody tr { border-bottom: 1px solid rgba(48,54,61,0.45); cursor: pointer; }
+  table.decodes tbody tr:hover { background: rgba(88,166,255,0.12); }
+  table.decodes tbody tr.cq { background: var(--green-bg); }
+  table.decodes tbody tr.cq:hover { background: rgba(63,185,80,0.28); }
+  table.decodes tbody tr.rxmatch { background: var(--amber-bg); }
+  table.decodes td { padding: 3px 8px; white-space: nowrap; }
+  table.decodes td.msg { white-space: pre; width: 100%; }
+  table.decodes tr.period-sep td {
+    border-top: 1px dashed #484f58;
+  }
+
+  /* Footer / Engine log */
+  .log-drawer {
+    background: var(--panel); border-top: 1px solid var(--border);
+    font-family: var(--mono); font-size: 11px;
+  }
+  .log-toggle {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 4px 12px; cursor: pointer; color: var(--muted); user-select: none;
+  }
+  .log-body {
+    height: 105px; overflow-y: auto; padding: 4px 12px 8px;
+    background: #090d12; border-top: 1px solid var(--border);
+    display: none;
+  }
+  .log-drawer.open .log-body { display: block; }
+  .log-line { margin: 1px 0; color: #9da7b3; }
+  .log-line.err { color: var(--red); }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Top Rig & Engine Control Bar -->
+  <div class="topbar">
+    <div class="brand">forkedjtx <span id="connPill" class="pill warn">Connecting…</span></div>
+    <span id="rigPill" class="pill">Rig: --</span>
+    <span id="txPill" class="pill">RX</span>
+
+    <div id="dialFreq" class="freq-box">---.---.---</div>
+
+    <div class="group" id="bandBtns">
+      <button data-hz="3573000" title="80m FT8">80m</button>
+      <button data-hz="5357000" title="60m FT8">60m</button>
+      <button data-hz="7074000" title="40m FT8">40m</button>
+      <button data-hz="10136000" title="30m FT8">30m</button>
+      <button data-hz="14074000" title="20m FT8">20m</button>
+    </div>
+
+    <div class="group">
+      <input id="customFreq" type="number" step="1000" placeholder="Hz" style="width:92px" title="Dial frequency in Hz">
+      <button id="setFreqBtn">Set</button>
+    </div>
+
+    <div class="group">
+      <select id="modeSel" title="Digital Mode">
+        <option value="FT8">FT8 (15s)</option>
+        <option value="FT4">FT4 (7.5s)</option>
+      </select>
+      <select id="depthSel" title="Decode Depth">
+        <option value="1">Fast</option>
+        <option value="2">Normal</option>
+        <option value="3" selected>Deep</option>
+      </select>
+    </div>
+
+    <div class="group">
+      <button id="tuneBtn" class="btn-tune" title="Key CAT PTT + 1500 Hz audio tone">Tune</button>
+      <button id="haltBtn" class="btn-halt" title="Immediately stop TX and drop PTT">HALT TX</button>
+    </div>
+
+    <div class="spacer"></div>
+
+    <div class="clock-box">
+      <div id="utcClock" class="utc-text">--:--:-- UTC</div>
+      <div class="slot-bar"><div id="slotFill" class="slot-fill"></div></div>
+    </div>
+  </div>
+
+  <!-- Waterfall & Audio Meter -->
+  <div class="wf-section">
+    <div class="wf-toolbar">
+      <div class="meter-wrap">
+        <span>RX:</span>
+        <div class="meter-bar"><div id="rxMeterFill" class="meter-fill"></div></div>
+        <span id="rxMeterVal" class="meter-val">-- dB</span>
+      </div>
+      <span>|</span>
+      <label>RX Hz: <input id="rxHzInput" type="number" min="200" max="2900" step="10" value="1500" style="width:66px"></label>
+      <label>TX Hz: <input id="txHzInput" type="number" min="200" max="2900" step="10" value="1500" style="width:66px"></label>
+      <span>|</span>
+      <label>Floor <input id="wfFloor" type="range" min="0" max="120" value="8"></label>
+      <label>Gain <input id="wfGain" type="range" min="5" max="80" value="28"></label>
+      <select id="paletteSel" title="Waterfall color palette">
+        <option value="wsjtx">WSJT-X</option>
+        <option value="plasma">Plasma</option>
+        <option value="amber">Amber</option>
+        <option value="gray">Gray</option>
+      </select>
+      <label><input id="wfSubChk" type="checkbox" checked> Live WF</label>
+      <span class="spacer"></span>
+      <span style="font-size:11px">Click = RX Hz &middot; Shift+Click = TX Hz</span>
+    </div>
+    <div class="canvas-wrap">
+      <canvas id="wfCanvas"></canvas>
+    </div>
+  </div>
+
+  <!-- Dual Decode Tables -->
+  <div class="main-grid">
+    <div class="pane">
+      <div class="pane-hdr">
+        <span>Band Activity</span>
+        <span id="decodeCount" class="pill">0</span>
+        <span class="spacer"></span>
+        <label style="font-weight:400; color:var(--muted)"><input id="cqOnlyChk" type="checkbox"> CQ only</label>
+        <input id="filterInput" type="text" placeholder="Filter call / grid…" style="width:130px">
+        <button id="clearBtn">Clear</button>
+      </div>
+      <div class="pane-body" id="bandPane">
+        <table class="decodes">
+          <thead><tr><th>UTC</th><th>dB</th><th>DT</th><th>Freq</th><th>Message</th></tr></thead>
+          <tbody id="bandBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="pane">
+      <div class="pane-hdr">
+        <span>Rx Frequency (<span id="rxBandLabel">1500 ± 100 Hz</span>)</span>
+        <span id="rxDecodeCount" class="pill">0</span>
+      </div>
+      <div class="pane-body" id="rxPane">
+        <table class="decodes">
+          <thead><tr><th>UTC</th><th>dB</th><th>DT</th><th>Freq</th><th>Message</th></tr></thead>
+          <tbody id="rxBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Collapsible Engine Status Log -->
+  <div class="log-drawer" id="logDrawer">
+    <div class="log-toggle" id="logToggle">
+      <span id="lastStatus">Waiting for daemon…</span>
+      <span>Engine Log &#9650;</span>
+    </div>
+    <div class="log-body" id="logBody"></div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+
+  const state = {
+    ws: null,
+    rpcId: 1,
+    pendingRpc: new Map(),
+    reconnectDelay: 1000,
+    mode: "FT8",
+    trPeriod: 15.0,
+    dialFreqHz: 0,
+    rxFreqHz: 1500,
+    txFreqHz: 1500,
+    transmitting: false,
+    ptt: false,
+    rigOnline: false,
+    decodes: [],
+    lastUtc: "",
+    dfHz: 12000 / 2048,
+    binCount: 512,
+    latestBins: null,
+  };
+
+  // --- Color LUTs for waterfall ---
+  function makeLut(name) {
+    const lut = new Uint8ClampedArray(256 * 4);
+    for (let i = 0; i < 256; i++) {
+      const t = i / 255;
+      let r = 0, g = 0, b = 0;
+      if (name === "gray") {
+        r = g = b = i;
+      } else if (name === "amber") {
+        r = Math.min(255, Math.floor(t * 360));
+        g = Math.min(255, Math.floor(Math.max(0, t - 0.15) * 260));
+        b = Math.min(255, Math.floor(Math.max(0, t - 0.65) * 420));
+      } else if (name === "plasma") {
+        r = Math.floor(255 * Math.min(1, Math.max(0, 1.5 * t + 0.05)));
+        g = Math.floor(255 * Math.min(1, Math.max(0, 2.0 * (t - 0.38))));
+        b = Math.floor(255 * Math.min(1, Math.max(0, 0.9 - Math.abs(t - 0.32) * 2.2)));
+      } else { // wsjtx classic blue -> cyan -> yellow -> red
+        if (t < 0.25) {
+          const u = t / 0.25;
+          r = 0; g = Math.floor(u * 40); b = Math.floor(20 + u * 150);
+        } else if (t < 0.55) {
+          const u = (t - 0.25) / 0.30;
+          r = 0; g = Math.floor(40 + u * 200); b = Math.floor(170 + u * 50);
+        } else if (t < 0.80) {
+          const u = (t - 0.55) / 0.25;
+          r = Math.floor(u * 255); g = 240; b = Math.floor(220 * (1 - u));
+        } else {
+          const u = (t - 0.80) / 0.20;
+          r = 255; g = Math.floor(240 * (1 - u)); b = Math.floor(u * 80);
+        }
+      }
+      lut[i * 4 + 0] = r;
+      lut[i * 4 + 1] = g;
+      lut[i * 4 + 2] = b;
+      lut[i * 4 + 3] = 255;
+    }
+    return lut;
+  }
+  let colorLut = makeLut("wsjtx");
+
+  // --- Offscreen Waterfall Canvas ---
+  const wfCanvas = $("wfCanvas");
+  const wfCtx = wfCanvas.getContext("2d");
+  const RULER_H = 18;
+  const SCOPE_H = 44;
+  const WF_TOP = RULER_H + SCOPE_H;
+  const WF_W = 512;
+  const WF_H = 160;
+  const offCanvas = document.createElement("canvas");
+  offCanvas.width = WF_W;
+  offCanvas.height = WF_H;
+  const offCtx = offCanvas.getContext("2d");
+  offCtx.fillStyle = "#06090f";
+  offCtx.fillRect(0, 0, WF_W, WF_H);
+  const rowImg = offCtx.createImageData(WF_W, 1);
+
+  function resizeCanvas() {
+    const rect = wfCanvas.parentElement.getBoundingClientRect();
+    wfCanvas.width = Math.max(320, Math.floor(rect.width));
+    wfCanvas.height = Math.max(180, Math.floor(rect.height));
+    drawDisplay();
+  }
+  window.addEventListener("resize", resizeCanvas);
+
+  function pushSpectrumRow(bins) {
+    state.latestBins = bins;
+    const floor = Number($("wfFloor").value);
+    const gain = Number($("wfGain").value) / 10.0;
+
+    // Scroll waterfall down by 1 pixel
+    offCtx.drawImage(offCanvas, 0, 0, WF_W, WF_H - 1, 0, 1, WF_W, WF_H - 1);
+
+    const d = rowImg.data;
+    const n = Math.min(WF_W, bins.length);
+    for (let x = 0; x < WF_W; x++) {
+      const raw = x < n ? bins[x] : 0;
+      const idx = Math.max(0, Math.min(255, Math.floor((raw - floor) * gain)));
+      d[x * 4 + 0] = colorLut[idx * 4 + 0];
+      d[x * 4 + 1] = colorLut[idx * 4 + 1];
+      d[x * 4 + 2] = colorLut[idx * 4 + 2];
+      d[x * 4 + 3] = 255;
+    }
+    offCtx.putImageData(rowImg, 0, 0);
+    drawDisplay();
+  }
+
+  function hzToX(hz) {
+    const maxHz = state.binCount * state.dfHz;
+    return (hz / maxHz) * wfCanvas.width;
+  }
+
+  function xToHz(x) {
+    const maxHz = state.binCount * state.dfHz;
+    return Math.round(Math.max(100, Math.min(maxHz - 50, (x / wfCanvas.width) * maxHz)));
+  }
+
+  function drawDisplay() {
+    const W = wfCanvas.width;
+    const H = wfCanvas.height;
+    const maxHz = state.binCount * state.dfHz;
+
+    wfCtx.fillStyle = "#090d12";
+    wfCtx.fillRect(0, 0, W, H);
+
+    // 1. Ruler (0 .. 3000 Hz)
+    wfCtx.fillStyle = "#121720";
+    wfCtx.fillRect(0, 0, W, RULER_H);
+    wfCtx.strokeStyle = "#30363d";
+    wfCtx.fillStyle = "#8b949e";
+    wfCtx.font = "11px ui-monospace, monospace";
+    for (let hz = 0; hz <= 3000; hz += 100) {
+      const x = Math.round(hzToX(hz)) + 0.5;
+      const major = (hz % 500 === 0);
+      wfCtx.beginPath();
+      wfCtx.moveTo(x, major ? 2 : 10);
+      wfCtx.lineTo(x, RULER_H);
+      wfCtx.stroke();
+      if (major && hz > 0 && hz < 2950) {
+        wfCtx.fillText(String(hz), x + 3, 12);
+      }
+    }
+
+    // 2. Live Spectrum Scope
+    wfCtx.fillStyle = "#080c12";
+    wfCtx.fillRect(0, RULER_H, W, SCOPE_H);
+    wfCtx.strokeStyle = "rgba(48,54,61,0.5)";
+    for (let hz = 500; hz < 3000; hz += 500) {
+      const x = Math.round(hzToX(hz)) + 0.5;
+      wfCtx.beginPath();
+      wfCtx.moveTo(x, RULER_H);
+      wfCtx.lineTo(x, RULER_H + SCOPE_H);
+      wfCtx.stroke();
+    }
+    if (state.latestBins) {
+      const floor = Number($("wfFloor").value);
+      const gain = Number($("wfGain").value) / 10.0;
+      wfCtx.beginPath();
+      wfCtx.strokeStyle = "#58a6ff";
+      wfCtx.lineWidth = 1.25;
+      const n = state.latestBins.length;
+      for (let i = 0; i < n; i++) {
+        const x = (i / n) * W;
+        const val = Math.max(0, Math.min(255, (state.latestBins[i] - floor) * gain));
+        const y = RULER_H + SCOPE_H - 2 - (val / 255) * (SCOPE_H - 5);
+        if (i === 0) wfCtx.moveTo(x, y); else wfCtx.lineTo(x, y);
+      }
+      wfCtx.stroke();
+      wfCtx.lineWidth = 1;
+    }
+
+    // 3. Waterfall image
+    wfCtx.imageSmoothingEnabled = false;
+    wfCtx.drawImage(offCanvas, 0, 0, WF_W, WF_H, 0, WF_TOP, W, H - WF_TOP);
+
+    // 4. RX (green) and TX (red) audio markers (50 Hz FT8 passband bracket)
+    const bwPx = Math.max(4, hzToX(50));
+    const rxX = hzToX(state.rxFreqHz);
+    const txX = hzToX(state.txFreqHz);
+
+    // RX bracket + vertical guide
+    wfCtx.fillStyle = "rgba(63, 185, 80, 0.85)";
+    wfCtx.fillRect(rxX, 0, bwPx, 5);
+    wfCtx.strokeStyle = "rgba(63, 185, 80, 0.55)";
+    wfCtx.beginPath();
+    wfCtx.moveTo(rxX + 0.5, RULER_H);
+    wfCtx.lineTo(rxX + 0.5, H);
+    wfCtx.stroke();
+
+    // TX bracket
+    wfCtx.fillStyle = "rgba(248, 81, 73, 0.9)";
+    wfCtx.fillRect(txX, 6, bwPx, 5);
+    wfCtx.strokeStyle = "rgba(248, 81, 73, 0.45)";
+    wfCtx.setLineDash([3, 3]);
+    wfCtx.beginPath();
+    wfCtx.moveTo(txX + 0.5, RULER_H);
+    wfCtx.lineTo(txX + 0.5, H);
+    wfCtx.stroke();
+    wfCtx.setLineDash([]);
+  }
+
+  wfCanvas.addEventListener("click", (ev) => {
+    const rect = wfCanvas.getBoundingClientRect();
+    const hz = xToHz(ev.clientX - rect.left);
+    if (ev.shiftKey) {
+      state.txFreqHz = hz;
+    } else {
+      state.rxFreqHz = hz;
+    }
+    syncRxTxInputs(true);
+  });
+
+  function syncRxTxInputs(sendRpc) {
+    $("rxHzInput").value = state.rxFreqHz;
+    $("txHzInput").value = state.txFreqHz;
+    $("rxBandLabel").textContent = `${state.rxFreqHz} ± 100 Hz`;
+    drawDisplay();
+    renderDecodes();
+    if (sendRpc) {
+      rpc("engine.set_rx_tx_freq", { rx_hz: state.rxFreqHz, tx_hz: state.txFreqHz });
+    }
+  }
+
+  // --- Formatting helpers ---
+  function fmtFreq(hz) {
+    if (!hz || hz <= 0) return "---.---.---";
+    const s = String(Math.round(hz)).padStart(9, "0");
+    return `${Number(s.slice(0, -6))}.${s.slice(-6, -3)}.${s.slice(-3)}`;
+  }
+
+  function appendLog(text, isErr = false) {
+    $("lastStatus").textContent = text;
+    const div = document.createElement("div");
+    div.className = "log-line" + (isErr ? " err" : "");
+    const ts = new Date().toISOString().slice(11, 19);
+    div.textContent = `[${ts}] ${text}`;
+    const body = $("logBody");
+    body.appendChild(div);
+    while (body.children.length > 150) body.removeChild(body.firstChild);
+    body.scrollTop = body.scrollHeight;
+  }
+
+  function updateRigUi() {
+    $("dialFreq").textContent = fmtFreq(state.dialFreqHz);
+    const rp = $("rigPill");
+    rp.textContent = state.rigOnline ? "Rig: Online" : "Rig: Offline";
+    rp.className = "pill " + (state.rigOnline ? "ok" : "warn");
+
+    const tp = $("txPill");
+    if (state.transmitting || state.ptt) {
+      tp.textContent = state.transmitting ? "TX TUNE" : "PTT ON";
+      tp.className = "pill tx";
+    } else {
+      tp.textContent = "RX";
+      tp.className = "pill ok";
+    }
+    $("tuneBtn").classList.toggle("active", state.transmitting);
+
+    document.querySelectorAll("#bandBtns button").forEach(btn => {
+      const bhz = Number(btn.dataset.hz);
+      btn.classList.toggle("active", Math.abs(bhz - state.dialFreqHz) < 5000);
+    });
+  }
+
+  function updateRxMeter(db) {
+    const clamped = Math.max(0, Math.min(80, db));
+    const fill = $("rxMeterFill");
+    fill.style.width = `${(clamped / 80) * 100}%`;
+    if (db > 70) fill.style.background = "var(--red)";
+    else if (db >= 25) fill.style.background = "var(--green)";
+    else fill.style.background = "var(--amber)";
+    $("rxMeterVal").textContent = `${db.toFixed(1)} dB`;
+  }
+
+  function makeDecodeRow(d, addSep) {
+    const tr = document.createElement("tr");
+    const isRxMatch = Math.abs(d.freq_hz - state.rxFreqHz) <= 100;
+    if (d.is_cq) tr.classList.add("cq");
+    else if (isRxMatch) tr.classList.add("rxmatch");
+    if (addSep) tr.classList.add("period-sep");
+    tr.innerHTML =
+      `<td>${d.utc}</td>` +
+      `<td style="text-align:right">${d.snr >= 0 ? "+" : ""}${d.snr}</td>` +
+      `<td style="text-align:right">${Number(d.dt).toFixed(1)}</td>` +
+      `<td style="text-align:right">${d.freq_hz}</td>` +
+      `<td class="msg"></td>`;
+    tr.querySelector("td.msg").textContent = d.message || d.raw;
+    tr.addEventListener("click", () => {
+      state.rxFreqHz = d.freq_hz;
+      syncRxTxInputs(true);
+    });
+    return tr;
+  }
+
+  function renderDecodes() {
+    const cqOnly = $("cqOnlyChk").checked;
+    const q = $("filterInput").value.trim().toUpperCase();
+    const bandBody = $("bandBody");
+    const rxBody = $("rxBody");
+    bandBody.innerHTML = "";
+    rxBody.innerHTML = "";
+
+    let prevBandUtc = "";
+    let prevRxUtc = "";
+    let bandCount = 0;
+    let rxCount = 0;
+
+    for (const d of state.decodes) {
+      const txt = (d.message || d.raw || "").toUpperCase();
+      if (cqOnly && !d.is_cq) continue;
+      if (q && !txt.includes(q)) continue;
+
+      const sepB = prevBandUtc && prevBandUtc !== d.utc;
+      prevBandUtc = d.utc;
+      bandBody.appendChild(makeDecodeRow(d, sepB));
+      bandCount++;
+
+      if (Math.abs(d.freq_hz - state.rxFreqHz) <= 100) {
+        const sepR = prevRxUtc && prevRxUtc !== d.utc;
+        prevRxUtc = d.utc;
+        rxBody.appendChild(makeDecodeRow(d, sepR));
+        rxCount++;
+      }
+    }
+    $("decodeCount").textContent = String(bandCount);
+    $("rxDecodeCount").textContent = String(rxCount);
+    $("bandPane").scrollTop = $("bandPane").scrollHeight;
+    $("rxPane").scrollTop = $("rxPane").scrollHeight;
+  }
+
+  // --- JSON-RPC over WebSocket ---
+  function rpc(method, params = {}) {
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return Promise.reject("offline");
+    const id = state.rpcId++;
+    return new Promise((resolve, reject) => {
+      state.pendingRpc.set(id, { resolve, reject });
+      state.ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+    });
+  }
+
+  function connectWs() {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const url = `${proto}//${location.host}/ws`;
+    const cp = $("connPill");
+    cp.textContent = "Connecting…";
+    cp.className = "pill warn";
+
+    const ws = new WebSocket(url);
+    ws.binaryType = "arraybuffer";
+    state.ws = ws;
+
+    ws.onopen = async () => {
+      state.reconnectDelay = 1000;
+      cp.textContent = "Connected";
+      cp.className = "pill ok";
+      appendLog(`Connected to ${url}`);
+      try {
+        const st = await rpc("get_state");
+        state.mode = st.mode || "FT8";
+        state.trPeriod = st.tr_period || 15.0;
+        state.dialFreqHz = st.dial_freq_hz || 0;
+        state.rxFreqHz = st.rx_freq_hz || 1500;
+        state.txFreqHz = st.tx_freq_hz || 1500;
+        state.transmitting = !!st.transmitting;
+        state.ptt = !!st.ptt;
+        state.rigOnline = !!st.rig_online;
+        $("modeSel").value = state.mode;
+        $("depthSel").value = String(st.decode_depth || 3);
+        updateRigUi();
+        if (st.rx_level_db > -90) updateRxMeter(st.rx_level_db);
+        syncRxTxInputs(false);
+
+        const hist = await rpc("get_decodes", { limit: 150 });
+        if (hist && Array.isArray(hist.decodes)) {
+          state.decodes = hist.decodes;
+          renderDecodes();
+        }
+      } catch (e) {
+        appendLog(`Init RPC error: ${e}`, true);
+      }
+    };
+
+    ws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        const buf = ev.data;
+        if (buf.byteLength < 16) return;
+        const dv = new DataView(buf);
+        // Magic "FJXS"
+        if (dv.getUint8(0) !== 0x46 || dv.getUint8(1) !== 0x4A ||
+            dv.getUint8(2) !== 0x58 || dv.getUint8(3) !== 0x53) return;
+        const binCount = dv.getUint16(6, true);
+        const dfHz = dv.getFloat32(8, true);
+        state.binCount = binCount;
+        state.dfHz = dfHz;
+        const bins = new Uint8Array(buf, 16, Math.min(binCount, buf.byteLength - 16));
+        pushSpectrumRow(bins);
+        return;
+      }
+
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+
+      if ("id" in msg && state.pendingRpc.has(msg.id)) {
+        const { resolve, reject } = state.pendingRpc.get(msg.id);
+        state.pendingRpc.delete(msg.id);
+        if (msg.error) reject(msg.error.message);
+        else resolve(msg.result);
+        return;
+      }
+
+      const m = msg.method;
+      const p = msg.params || {};
+      if (m === "event.rig_state") {
+        state.rigOnline = !!p.online;
+        if (p.freq_hz > 0) state.dialFreqHz = p.freq_hz;
+        state.ptt = !!p.ptt;
+        updateRigUi();
+      } else if (m === "event.rx_level") {
+        updateRxMeter(Number(p.db || 0));
+      } else if (m === "event.decode") {
+        state.decodes.push(p);
+        if (state.decodes.length > 400) state.decodes.splice(0, state.decodes.length - 400);
+        renderDecodes();
+      } else if (m === "event.tx_state") {
+        state.transmitting = !!p.transmitting;
+        updateRigUi();
+      } else if (m === "event.status") {
+        appendLog(p.message || "");
+      } else if (m === "event.error") {
+        appendLog(p.message || "Unknown error", true);
+      }
+    };
+
+    ws.onclose = () => {
+      cp.textContent = "Disconnected";
+      cp.className = "pill warn";
+      state.pendingRpc.forEach(({ reject }) => reject("closed"));
+      state.pendingRpc.clear();
+      setTimeout(connectWs, state.reconnectDelay);
+      state.reconnectDelay = Math.min(5000, state.reconnectDelay * 1.5);
+    };
+
+    ws.onerror = () => ws.close();
+  }
+
+  // --- UI event handlers ---
+  document.querySelectorAll("#bandBtns button").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const hz = Number(btn.dataset.hz);
+      rpc("rig.set_freq", { freq_hz: hz }).catch(e => appendLog(`set_freq: ${e}`, true));
+    });
+  });
+
+  $("setFreqBtn").addEventListener("click", () => {
+    const hz = Number($("customFreq").value);
+    if (hz > 0) rpc("rig.set_freq", { freq_hz: hz }).catch(e => appendLog(`set_freq: ${e}`, true));
+  });
+  $("customFreq").addEventListener("keydown", (e) => { if (e.key === "Enter") $("setFreqBtn").click(); });
+
+  $("modeSel").addEventListener("change", () => {
+    const mode = $("modeSel").value;
+    rpc("engine.set_mode", { mode }).then(r => {
+      state.mode = r.mode;
+      state.trPeriod = r.tr_period;
+    }).catch(e => appendLog(`set_mode: ${e}`, true));
+  });
+
+  $("depthSel").addEventListener("change", () => {
+    const depth = Number($("depthSel").value);
+    rpc("engine.set_depth", { depth }).catch(e => appendLog(`set_depth: ${e}`, true));
+  });
+
+  $("rxHzInput").addEventListener("change", () => {
+    state.rxFreqHz = Number($("rxHzInput").value) || 1500;
+    syncRxTxInputs(true);
+  });
+  $("txHzInput").addEventListener("change", () => {
+    state.txFreqHz = Number($("txHzInput").value) || 1500;
+    syncRxTxInputs(true);
+  });
+
+  $("tuneBtn").addEventListener("click", () => {
+    const next = !state.transmitting;
+    rpc("tx.tune", { enable: next, audio_hz: state.txFreqHz }).catch(e => appendLog(`tx.tune: ${e}`, true));
+  });
+
+  $("haltBtn").addEventListener("click", () => {
+    rpc("tx.halt").catch(e => appendLog(`tx.halt: ${e}`, true));
+  });
+
+  $("paletteSel").addEventListener("change", () => {
+    colorLut = makeLut($("paletteSel").value);
+  });
+  $("wfSubChk").addEventListener("change", () => {
+    rpc("spectrum.subscribe", { enable: $("wfSubChk").checked }).catch(() => {});
+  });
+  $("cqOnlyChk").addEventListener("change", renderDecodes);
+  $("filterInput").addEventListener("input", renderDecodes);
+  $("clearBtn").addEventListener("click", () => { state.decodes = []; renderDecodes(); });
+  $("logToggle").addEventListener("click", () => { $("logDrawer").classList.toggle("open"); });
+
+  // Live UTC clock & FT8/FT4 slot bar
+  setInterval(() => {
+    const now = new Date();
+    const hh = String(now.getUTCHours()).padStart(2, "0");
+    const mm = String(now.getUTCMinutes()).padStart(2, "0");
+    const ss = String(now.getUTCSeconds()).padStart(2, "0");
+    $("utcClock").textContent = `${hh}:${mm}:${ss} UTC`;
+
+    const secInDay = (now.getTime() % 86400000) / 1000.0;
+    const frac = (secInDay % state.trPeriod) / state.trPeriod;
+    $("slotFill").style.width = `${(frac * 100).toFixed(1)}%`;
+  }, 150);
+
+  resizeCanvas();
+  connectWs();
+})();
+</script>
+</body>
+</html>

@@ -23,7 +23,7 @@ See [`DECOUPLING_PLAN.md`](DECOUPLING_PLAN.md) for the full 4-phase plan:
 - **Phase 1 (done):** Headless `Engine/EngineConfig` + `Engine/RigController` + standalone `forkedjtx-rig-probe` (`QtCore` / `QtMultimedia` / `QtNetwork` / `QtSerialPort` — zero `QtWidgets`).
 - **Phase 2 (done):** Headless `Engine/ForkedJTXEngine` + `Engine/ToneGenerator` + pure-C `fil4_` (`Engine/fil4_compat.c`) + live FT8/FT4 CLI receiver `forkedjtx-rx` (plain text and `--json` NDJSON events, verified live off-the-air on a QRP Labs QDX with `env -u DISPLAY`).
 - **Phase 3 (done):** Headless WebSocket daemon `forkedjtxd` (`Engine/DaemonServer.{hpp,cpp}`, `Engine/forkedjtxd.cpp`) exposing JSON-RPC 2.0 control/events and binary `"FJXS"` FFTW3f waterfall frames (512 bins, 0–3000 Hz, ~1.8 KB/s) plus zero-dependency client probe `tools/forkedjtx_ws_probe.py`.
-- **Phase 4 (next):** Thin frontends (Web UI Canvas waterfall + decode table, TUI, FLTK).
+- **Phase 4 (done — Web UI):** Single-port HTTP + WebSocket serving in `forkedjtxd` (`--web-dir`, auto-detected `web/`) + zero-dependency HTML5 Canvas waterfall, live spectrum scope, dual Band Activity / Rx Frequency FT8/FT4 decode tables, QDX band presets, RX level meter, and Tune/HALT controls (`web/index.html`).
 
 ## Building the Headless Engine, CLI Tools & Daemon
 
@@ -40,8 +40,11 @@ env -u DISPLAY ./forkedjtx-rig-probe --ptt-test 3
 env -u DISPLAY ./forkedjtx-rx --mode FT8 --freq 14074000 --duration 45
 env -u DISPLAY ./forkedjtx-rx --mode FT8 --json
 
-# Phase 3: headless WebSocket daemon (JSON-RPC 2.0 + binary FJXS waterfall)
-env -u DISPLAY ./forkedjtxd --bind 0.0.0.0 --port 7373
+# Phase 3 & 4: headless daemon serving HTTP Web UI + WebSocket JSON-RPC + binary FJXS waterfall on one port
+env -u DISPLAY ./forkedjtxd --bind 127.0.0.1 --port 7373
+# Then tunnel from your desktop and open http://127.0.0.1:7373/
+ssh -L 7373:127.0.0.1:7373 <user>@<host>
+# Or probe from CLI:
 python3 ../tools/forkedjtx_ws_probe.py --host 127.0.0.1 --port 7373
 ```
 
