@@ -23,7 +23,7 @@ See [`DECOUPLING_PLAN.md`](DECOUPLING_PLAN.md) for the full 4-phase plan:
 - **Phase 1 (done):** Headless `Engine/EngineConfig` + `Engine/RigController` + standalone `forkedjtx-rig-probe` (`QtCore` / `QtMultimedia` / `QtNetwork` / `QtSerialPort` — zero `QtWidgets`).
 - **Phase 2 (done):** Headless `Engine/ForkedJTXEngine` + `Engine/ToneGenerator` + pure-C `fil4_` (`Engine/fil4_compat.c`) + live FT8/FT4 CLI receiver `forkedjtx-rx` (plain text and `--json` NDJSON events, verified live off-the-air on a QRP Labs QDX with `env -u DISPLAY`).
 - **Phase 3 (done):** Headless WebSocket daemon `forkedjtxd` (`Engine/DaemonServer.{hpp,cpp}`, `Engine/forkedjtxd.cpp`) exposing JSON-RPC 2.0 control/events and binary `"FJXS"` FFTW3f waterfall frames (512 bins, 0–3000 Hz, ~1.8 KB/s) plus zero-dependency client probe `tools/forkedjtx_ws_probe.py`.
-- **Phase 4 (done — Web UI):** Single-port HTTP + WebSocket serving in `forkedjtxd` (`--web-dir`, auto-detected `web/`) + zero-dependency HTML5 Canvas waterfall, live spectrum scope, dual Band Activity / Rx Frequency FT8/FT4 decode tables, QDX band presets, RX level meter, and Tune/HALT controls (`web/index.html`).
+- **Phase 4 (done — Web UI):** Single-port HTTP + WebSocket serving in `forkedjtxd` (`--web-dir`, auto-detected `web/`) + zero-dependency HTML5 Canvas waterfall, live spectrum scope, FT8/FT4/WSPR monitoring (`wsprd` 2-minute decoder + mode-aware QDX band presets, `1400–1600 Hz` WSPR waterfall passband overlay, WSPR Spots + Heard Stations summary tables, RX level meter, and Tune/HALT controls in `web/index.html`).
 
 ## Building the Headless Engine, CLI Tools & Daemon
 
@@ -51,7 +51,7 @@ python3 ../tools/forkedjtx_ws_probe.py --host 127.0.0.1 --port 7373
 ## WebSocket Wire Protocol (`forkedjtxd`)
 
 - **JSON-RPC 2.0 requests (text frames):** `ping`, `get_state`, `get_config`, `set_config`, `get_decodes`, `engine.start`, `engine.stop`, `engine.set_mode`, `engine.set_depth`, `engine.set_rx_tx_freq`, `rig.set_freq`, `rig.set_ptt`, `tx.tune`, `tx.halt`, `spectrum.subscribe`.
-- **JSON-RPC 2.0 push notifications (text frames):** `event.rig_state`, `event.rx_level`, `event.decode`, `event.decode_finished`, `event.tx_state`, `event.status`, `event.error`.
+- **JSON-RPC 2.0 push notifications (text frames):** `event.rig_state`, `event.mode_changed`, `event.rx_level`, `event.decode`, `event.decode_finished`, `event.tx_state`, `event.status`, `event.error`.
 - **Binary waterfall frames:** 16-byte little-endian header (`"FJXS"`, `uint16 version=1`, `uint16 bin_count=512`, `float32 df_hz=5.859375`, `int16 min_db_x10=0`, `int16 max_db_x10=1000`) followed by `uint8[bin_count]` quantized dB bins.
 
 ## License & Attribution

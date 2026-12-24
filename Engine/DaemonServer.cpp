@@ -363,10 +363,12 @@ void DaemonServer::handle_rpc(QWebSocket * client, QJsonObject const& req)
       return;
     }
     engine_->set_mode_name(mode);
-    send_rpc_result(client, id, QJsonObject {
+    QJsonObject res {
       {QStringLiteral("mode"), engine_->mode_name()},
       {QStringLiteral("tr_period"), engine_->tr_period()}
-    });
+    };
+    send_rpc_result(client, id, res);
+    broadcast_notification(QStringLiteral("event.mode_changed"), res);
     return;
   }
 

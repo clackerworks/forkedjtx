@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>forkedjtx — Headless Digital Mode Console</title>
+<title>forkedjtx — Headless Digital Mode &amp; WSPR Console</title>
 <style>
   :root {
     --bg: #0d1117;
@@ -13,6 +13,8 @@
     --text: #e6edf3;
     --muted: #8b949e;
     --accent: #58a6ff;
+    --cyan: #39c5cf;
+    --cyan-bg: rgba(57, 197, 207, 0.14);
     --green: #3fb950;
     --green-bg: rgba(63, 185, 80, 0.16);
     --amber: #d29922;
@@ -28,10 +30,7 @@
     background: var(--bg); color: var(--text);
     font-family: var(--sans); font-size: 13px;
   }
-  .app {
-    display: flex; flex-direction: column; height: 100vh; overflow: hidden;
-  }
-  /* Header / Control bar */
+  .app { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
   .topbar {
     display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
     padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--border);
@@ -46,6 +45,7 @@
     border: 1px solid var(--border); background: var(--panel-alt); color: var(--muted);
   }
   .pill.ok { color: var(--green); border-color: rgba(63,185,80,0.4); background: var(--green-bg); }
+  .pill.cyan { color: var(--cyan); border-color: rgba(57,197,207,0.45); background: var(--cyan-bg); }
   .pill.warn { color: var(--amber); border-color: rgba(210,153,34,0.4); background: var(--amber-bg); }
   .pill.tx { color: #fff; border-color: var(--red); background: var(--red); animation: pulse 1s infinite; }
   @keyframes pulse { 50% { opacity: 0.72; } }
@@ -65,19 +65,21 @@
   button { cursor: pointer; font-weight: 500; transition: background 0.12s, border-color 0.12s; }
   button:hover { background: #262e39; border-color: #484f58; }
   button.active { background: rgba(88,166,255,0.22); border-color: var(--accent); color: #fff; }
+  button.active.wspr-band { background: var(--cyan-bg); border-color: var(--cyan); color: #d2f8fb; }
   button.btn-tune.active { background: var(--amber); border-color: var(--amber); color: #000; font-weight: 700; }
   button.btn-halt { background: var(--red-bg); border-color: var(--red); color: #ff9492; font-weight: 700; }
   button.btn-halt:hover { background: var(--red); color: #fff; }
 
   .spacer { flex: 1; }
-  .clock-box {
-    display: flex; flex-direction: column; align-items: flex-end; gap: 3px; min-width: 130px;
-  }
+  .clock-box { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; min-width: 155px; }
+  .clock-row { display: flex; align-items: baseline; gap: 8px; }
   .utc-text { font-family: var(--mono); font-size: 14px; font-weight: 600; }
-  .slot-bar { width: 130px; height: 6px; background: #090d12; border: 1px solid var(--border); border-radius: 3px; overflow: hidden; }
-  .slot-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.12s linear; }
+  .slot-text { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .slot-bar { width: 155px; height: 6px; background: #090d12; border: 1px solid var(--border); border-radius: 3px; overflow: hidden; }
+  .slot-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.15s linear; }
+  .slot-fill.wspr-rx { background: var(--cyan); }
+  .slot-fill.wspr-dec { background: var(--amber); }
 
-  /* Waterfall section */
   .wf-section {
     background: #090d12; border-bottom: 1px solid var(--border);
     display: flex; flex-direction: column; flex: 0 0 auto;
@@ -90,35 +92,28 @@
   .wf-toolbar label { display: inline-flex; align-items: center; gap: 5px; }
   .wf-toolbar input[type="range"] { width: 85px; accent-color: var(--accent); }
   .meter-wrap { display: inline-flex; align-items: center; gap: 6px; }
-  .meter-bar { width: 110px; height: 10px; background: #090d12; border: 1px solid var(--border); border-radius: 3px; overflow: hidden; position: relative; }
+  .meter-bar { width: 110px; height: 10px; background: #090d12; border: 1px solid var(--border); border-radius: 3px; overflow: hidden; }
   .meter-fill { height: 100%; width: 0%; background: var(--green); transition: width 0.12s linear; }
   .meter-val { font-family: var(--mono); min-width: 52px; color: var(--text); }
 
-  .canvas-wrap {
-    position: relative; width: 100%; height: 220px; cursor: crosshair; user-select: none;
-  }
+  .canvas-wrap { position: relative; width: 100%; height: 220px; cursor: crosshair; user-select: none; }
   #wfCanvas { width: 100%; height: 100%; display: block; }
 
-  /* Decode panels */
   .main-grid {
     flex: 1 1 auto; min-height: 0;
-    display: grid; grid-template-columns: 1.45fr 1fr; gap: 1px;
+    display: grid; grid-template-columns: 1.55fr 1fr; gap: 1px;
     background: var(--border);
   }
   @media (max-width: 900px) {
     .main-grid { grid-template-columns: 1fr; grid-template-rows: 1.4fr 1fr; }
   }
-  .pane {
-    display: flex; flex-direction: column; min-height: 0; background: var(--bg);
-  }
+  .pane { display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
   .pane-hdr {
     display: flex; align-items: center; gap: 8px; padding: 6px 10px;
     background: var(--panel); border-bottom: 1px solid var(--border);
-    font-weight: 600; font-size: 12px;
+    font-weight: 600; font-size: 12px; flex-wrap: wrap;
   }
-  .pane-body {
-    flex: 1 1 auto; overflow-y: auto; font-family: var(--mono); font-size: 12.5px;
-  }
+  .pane-body { flex: 1 1 auto; overflow-y: auto; font-family: var(--mono); font-size: 12.5px; }
   table.decodes { width: 100%; border-collapse: collapse; }
   table.decodes thead th {
     position: sticky; top: 0; background: var(--panel-alt); color: var(--muted);
@@ -130,17 +125,13 @@
   table.decodes tbody tr.cq { background: var(--green-bg); }
   table.decodes tbody tr.cq:hover { background: rgba(63,185,80,0.28); }
   table.decodes tbody tr.rxmatch { background: var(--amber-bg); }
+  table.decodes tbody tr.wspr-row { background: rgba(57, 197, 207, 0.06); }
+  table.decodes tbody tr.wspr-row:hover { background: rgba(57, 197, 207, 0.18); }
   table.decodes td { padding: 3px 8px; white-space: nowrap; }
   table.decodes td.msg { white-space: pre; width: 100%; }
-  table.decodes tr.period-sep td {
-    border-top: 1px dashed #484f58;
-  }
+  table.decodes tr.period-sep td { border-top: 1px dashed #484f58; }
 
-  /* Footer / Engine log */
-  .log-drawer {
-    background: var(--panel); border-top: 1px solid var(--border);
-    font-family: var(--mono); font-size: 11px;
-  }
+  .log-drawer { background: var(--panel); border-top: 1px solid var(--border); font-family: var(--mono); font-size: 11px; }
   .log-toggle {
     display: flex; align-items: center; justify-content: space-between;
     padding: 4px 12px; cursor: pointer; color: var(--muted); user-select: none;
@@ -165,16 +156,10 @@
 
     <div id="dialFreq" class="freq-box">---.---.---</div>
 
-    <div class="group" id="bandBtns">
-      <button data-hz="3573000" title="80m FT8">80m</button>
-      <button data-hz="5357000" title="60m FT8">60m</button>
-      <button data-hz="7074000" title="40m FT8">40m</button>
-      <button data-hz="10136000" title="30m FT8">30m</button>
-      <button data-hz="14074000" title="20m FT8">20m</button>
-    </div>
+    <div class="group" id="bandBtns"></div>
 
     <div class="group">
-      <input id="customFreq" type="number" step="1000" placeholder="Hz" style="width:92px" title="Dial frequency in Hz">
+      <input id="customFreq" type="number" step="100" placeholder="Hz" style="width:94px" title="Dial frequency in Hz">
       <button id="setFreqBtn">Set</button>
     </div>
 
@@ -182,6 +167,7 @@
       <select id="modeSel" title="Digital Mode">
         <option value="FT8">FT8 (15s)</option>
         <option value="FT4">FT4 (7.5s)</option>
+        <option value="WSPR">WSPR (2m)</option>
       </select>
       <select id="depthSel" title="Decode Depth">
         <option value="1">Fast</option>
@@ -191,14 +177,17 @@
     </div>
 
     <div class="group">
-      <button id="tuneBtn" class="btn-tune" title="Key CAT PTT + 1500 Hz audio tone">Tune</button>
+      <button id="tuneBtn" class="btn-tune" title="Key CAT PTT + audio tone">Tune</button>
       <button id="haltBtn" class="btn-halt" title="Immediately stop TX and drop PTT">HALT TX</button>
     </div>
 
     <div class="spacer"></div>
 
     <div class="clock-box">
-      <div id="utcClock" class="utc-text">--:--:-- UTC</div>
+      <div class="clock-row">
+        <span id="slotText" class="slot-text">00 / 15s</span>
+        <span id="utcClock" class="utc-text">--:--:-- UTC</span>
+      </div>
       <div class="slot-bar"><div id="slotFill" class="slot-fill"></div></div>
     </div>
   </div>
@@ -224,6 +213,7 @@
         <option value="gray">Gray</option>
       </select>
       <label><input id="wfSubChk" type="checkbox" checked> Live WF</label>
+      <span id="wsprBadge" class="pill cyan" style="display:none">WSPR 1400–1600 Hz</span>
       <span class="spacer"></span>
       <span style="font-size:11px">Click = RX Hz &middot; Shift+Click = TX Hz</span>
     </div>
@@ -232,20 +222,21 @@
     </div>
   </div>
 
-  <!-- Dual Decode Tables -->
+  <!-- Dual Decode Panels (adapts cleanly between FT8/FT4 and WSPR monitoring) -->
   <div class="main-grid">
     <div class="pane">
       <div class="pane-hdr">
-        <span>Band Activity</span>
+        <span id="leftTitle">Band Activity</span>
         <span id="decodeCount" class="pill">0</span>
+        <span id="wsprStatsPill" class="pill cyan" style="display:none">0 calls &middot; 0 grids</span>
         <span class="spacer"></span>
-        <label style="font-weight:400; color:var(--muted)"><input id="cqOnlyChk" type="checkbox"> CQ only</label>
+        <label id="cqOnlyWrap" style="font-weight:400; color:var(--muted)"><input id="cqOnlyChk" type="checkbox"> CQ only</label>
         <input id="filterInput" type="text" placeholder="Filter call / grid…" style="width:130px">
         <button id="clearBtn">Clear</button>
       </div>
       <div class="pane-body" id="bandPane">
         <table class="decodes">
-          <thead><tr><th>UTC</th><th>dB</th><th>DT</th><th>Freq</th><th>Message</th></tr></thead>
+          <thead id="leftHead"></thead>
           <tbody id="bandBody"></tbody>
         </table>
       </div>
@@ -253,12 +244,12 @@
 
     <div class="pane">
       <div class="pane-hdr">
-        <span>Rx Frequency (<span id="rxBandLabel">1500 ± 100 Hz</span>)</span>
+        <span id="rightTitle">Rx Frequency (<span id="rxBandLabel">1500 ± 100 Hz</span>)</span>
         <span id="rxDecodeCount" class="pill">0</span>
       </div>
       <div class="pane-body" id="rxPane">
         <table class="decodes">
-          <thead><tr><th>UTC</th><th>dB</th><th>DT</th><th>Freq</th><th>Message</th></tr></thead>
+          <thead id="rightHead"></thead>
           <tbody id="rxBody"></tbody>
         </table>
       </div>
@@ -279,6 +270,30 @@
 (() => {
   const $ = id => document.getElementById(id);
 
+  // QDX low-band (80/60/40/30/20m) standard dial frequencies per mode
+  const BAND_PRESETS = {
+    FT8: [
+      { label: "80m", hz: 3573000 },
+      { label: "60m", hz: 5357000 },
+      { label: "40m", hz: 7074000 },
+      { label: "30m", hz: 10136000 },
+      { label: "20m", hz: 14074000 },
+    ],
+    FT4: [
+      { label: "80m", hz: 3575000 },
+      { label: "40m", hz: 7047500 },
+      { label: "30m", hz: 10140000 },
+      { label: "20m", hz: 14080000 },
+    ],
+    WSPR: [
+      { label: "80m", hz: 3568600 },
+      { label: "60m", hz: 5287200 },
+      { label: "40m", hz: 7038600 },
+      { label: "30m", hz: 10138700 },
+      { label: "20m", hz: 14095600 },
+    ],
+  };
+
   const state = {
     ws: null,
     rpcId: 1,
@@ -293,11 +308,38 @@
     ptt: false,
     rigOnline: false,
     decodes: [],
-    lastUtc: "",
     dfHz: 12000 / 2048,
     binCount: 512,
     latestBins: null,
   };
+
+  function detectBandLabel(hz) {
+    if (hz >= 3400000 && hz <= 4000000) return "80m";
+    if (hz >= 5200000 && hz <= 5450000) return "60m";
+    if (hz >= 7000000 && hz <= 7300000) return "40m";
+    if (hz >= 10050000 && hz <= 10200000) return "30m";
+    if (hz >= 14000000 && hz <= 14350000) return "20m";
+    return null;
+  }
+
+  function renderBandButtons() {
+    const presets = BAND_PRESETS[state.mode] || BAND_PRESETS.FT8;
+    const wrap = $("bandBtns");
+    wrap.innerHTML = "";
+    const isWspr = state.mode === "WSPR";
+    for (const b of presets) {
+      const btn = document.createElement("button");
+      btn.dataset.hz = String(b.hz);
+      btn.textContent = b.label;
+      btn.title = `${b.label} ${state.mode} (${(b.hz / 1e6).toFixed(4)} MHz)`;
+      if (isWspr) btn.classList.add("wspr-band");
+      if (Math.abs(b.hz - state.dialFreqHz) < 5000) btn.classList.add("active");
+      btn.addEventListener("click", () => {
+        rpc("rig.set_freq", { freq_hz: b.hz }).catch(e => appendLog(`set_freq: ${e}`, true));
+      });
+      wrap.appendChild(btn);
+    }
+  }
 
   // --- Color LUTs for waterfall ---
   function makeLut(name) {
@@ -315,7 +357,7 @@
         r = Math.floor(255 * Math.min(1, Math.max(0, 1.5 * t + 0.05)));
         g = Math.floor(255 * Math.min(1, Math.max(0, 2.0 * (t - 0.38))));
         b = Math.floor(255 * Math.min(1, Math.max(0, 0.9 - Math.abs(t - 0.32) * 2.2)));
-      } else { // wsjtx classic blue -> cyan -> yellow -> red
+      } else {
         if (t < 0.25) {
           const u = t / 0.25;
           r = 0; g = Math.floor(u * 40); b = Math.floor(20 + u * 150);
@@ -368,7 +410,6 @@
     const floor = Number($("wfFloor").value);
     const gain = Number($("wfGain").value) / 10.0;
 
-    // Scroll waterfall down by 1 pixel
     offCtx.drawImage(offCanvas, 0, 0, WF_W, WF_H - 1, 0, 1, WF_W, WF_H - 1);
 
     const d = rowImg.data;
@@ -398,7 +439,6 @@
   function drawDisplay() {
     const W = wfCanvas.width;
     const H = wfCanvas.height;
-    const maxHz = state.binCount * state.dfHz;
 
     wfCtx.fillStyle = "#090d12";
     wfCtx.fillRect(0, 0, W, H);
@@ -432,11 +472,20 @@
       wfCtx.lineTo(x, RULER_H + SCOPE_H);
       wfCtx.stroke();
     }
+
+    // WSPR 1400-1600 Hz passband highlight in scope
+    if (state.mode === "WSPR") {
+      const x1 = hzToX(1400);
+      const x2 = hzToX(1600);
+      wfCtx.fillStyle = "rgba(57, 197, 207, 0.16)";
+      wfCtx.fillRect(x1, 0, x2 - x1, RULER_H + SCOPE_H);
+    }
+
     if (state.latestBins) {
       const floor = Number($("wfFloor").value);
       const gain = Number($("wfGain").value) / 10.0;
       wfCtx.beginPath();
-      wfCtx.strokeStyle = "#58a6ff";
+      wfCtx.strokeStyle = state.mode === "WSPR" ? "#39c5cf" : "#58a6ff";
       wfCtx.lineWidth = 1.25;
       const n = state.latestBins.length;
       for (let i = 0; i < n; i++) {
@@ -453,47 +502,58 @@
     wfCtx.imageSmoothingEnabled = false;
     wfCtx.drawImage(offCanvas, 0, 0, WF_W, WF_H, 0, WF_TOP, W, H - WF_TOP);
 
-    // 4. RX (green) and TX (red) audio markers (50 Hz FT8 passband bracket)
-    const bwPx = Math.max(4, hzToX(50));
-    const rxX = hzToX(state.rxFreqHz);
-    const txX = hzToX(state.txFreqHz);
+    // 4. WSPR 1400-1600 Hz passband borders on waterfall
+    if (state.mode === "WSPR") {
+      const x1 = Math.round(hzToX(1400)) + 0.5;
+      const x2 = Math.round(hzToX(1600)) + 0.5;
+      wfCtx.strokeStyle = "rgba(57, 197, 207, 0.7)";
+      wfCtx.setLineDash([4, 3]);
+      wfCtx.beginPath();
+      wfCtx.moveTo(x1, RULER_H); wfCtx.lineTo(x1, H);
+      wfCtx.moveTo(x2, RULER_H); wfCtx.lineTo(x2, H);
+      wfCtx.stroke();
+      wfCtx.setLineDash([]);
+      wfCtx.fillStyle = "rgba(57, 197, 207, 0.9)";
+      wfCtx.fillRect(x1, 0, x2 - x1, 4);
+    } else {
+      // FT8/FT4 RX (green) and TX (red) audio markers
+      const bwPx = Math.max(4, hzToX(50));
+      const rxX = hzToX(state.rxFreqHz);
+      const txX = hzToX(state.txFreqHz);
 
-    // RX bracket + vertical guide
-    wfCtx.fillStyle = "rgba(63, 185, 80, 0.85)";
-    wfCtx.fillRect(rxX, 0, bwPx, 5);
-    wfCtx.strokeStyle = "rgba(63, 185, 80, 0.55)";
-    wfCtx.beginPath();
-    wfCtx.moveTo(rxX + 0.5, RULER_H);
-    wfCtx.lineTo(rxX + 0.5, H);
-    wfCtx.stroke();
+      wfCtx.fillStyle = "rgba(63, 185, 80, 0.85)";
+      wfCtx.fillRect(rxX, 0, bwPx, 5);
+      wfCtx.strokeStyle = "rgba(63, 185, 80, 0.55)";
+      wfCtx.beginPath();
+      wfCtx.moveTo(rxX + 0.5, RULER_H);
+      wfCtx.lineTo(rxX + 0.5, H);
+      wfCtx.stroke();
 
-    // TX bracket
-    wfCtx.fillStyle = "rgba(248, 81, 73, 0.9)";
-    wfCtx.fillRect(txX, 6, bwPx, 5);
-    wfCtx.strokeStyle = "rgba(248, 81, 73, 0.45)";
-    wfCtx.setLineDash([3, 3]);
-    wfCtx.beginPath();
-    wfCtx.moveTo(txX + 0.5, RULER_H);
-    wfCtx.lineTo(txX + 0.5, H);
-    wfCtx.stroke();
-    wfCtx.setLineDash([]);
+      wfCtx.fillStyle = "rgba(248, 81, 73, 0.9)";
+      wfCtx.fillRect(txX, 6, bwPx, 5);
+      wfCtx.strokeStyle = "rgba(248, 81, 73, 0.45)";
+      wfCtx.setLineDash([3, 3]);
+      wfCtx.beginPath();
+      wfCtx.moveTo(txX + 0.5, RULER_H);
+      wfCtx.lineTo(txX + 0.5, H);
+      wfCtx.stroke();
+      wfCtx.setLineDash([]);
+    }
   }
 
   wfCanvas.addEventListener("click", (ev) => {
     const rect = wfCanvas.getBoundingClientRect();
     const hz = xToHz(ev.clientX - rect.left);
-    if (ev.shiftKey) {
-      state.txFreqHz = hz;
-    } else {
-      state.rxFreqHz = hz;
-    }
+    if (ev.shiftKey) state.txFreqHz = hz;
+    else state.rxFreqHz = hz;
     syncRxTxInputs(true);
   });
 
   function syncRxTxInputs(sendRpc) {
     $("rxHzInput").value = state.rxFreqHz;
     $("txHzInput").value = state.txFreqHz;
-    $("rxBandLabel").textContent = `${state.rxFreqHz} ± 100 Hz`;
+    const lbl = $("rxBandLabel");
+    if (lbl) lbl.textContent = `${state.rxFreqHz} ± 100 Hz`;
     drawDisplay();
     renderDecodes();
     if (sendRpc) {
@@ -501,7 +561,6 @@
     }
   }
 
-  // --- Formatting helpers ---
   function fmtFreq(hz) {
     if (!hz || hz <= 0) return "---.---.---";
     const s = String(Math.round(hz)).padStart(9, "0");
@@ -520,6 +579,33 @@
     body.scrollTop = body.scrollHeight;
   }
 
+  function updateModeUi() {
+    const isWspr = state.mode === "WSPR";
+    $("modeSel").value = state.mode;
+    $("wsprBadge").style.display = isWspr ? "inline-flex" : "none";
+    $("wsprStatsPill").style.display = isWspr ? "inline-flex" : "none";
+    $("cqOnlyWrap").style.display = isWspr ? "none" : "inline-flex";
+
+    if (isWspr) {
+      $("leftTitle").textContent = "WSPR Spots";
+      $("rightTitle").textContent = "Heard WSPR Stations (Summary)";
+      $("leftHead").innerHTML =
+        "<tr><th>UTC</th><th>dB</th><th>DT</th><th>Freq (MHz)</th><th>Drift</th><th>Callsign</th><th>Grid</th><th>dBm</th></tr>";
+      $("rightHead").innerHTML =
+        "<tr><th>Callsign</th><th>Grid</th><th>Best dB</th><th>Pwr</th><th>Spots</th><th>Last</th></tr>";
+    } else {
+      $("leftTitle").textContent = "Band Activity";
+      $("rightTitle").innerHTML = `Rx Frequency (<span id="rxBandLabel">${state.rxFreqHz} ± 100 Hz</span>)`;
+      $("leftHead").innerHTML =
+        "<tr><th>UTC</th><th>dB</th><th>DT</th><th>Freq</th><th>Message</th></tr>";
+      $("rightHead").innerHTML =
+        "<tr><th>UTC</th><th>dB</th><th>DT</th><th>Freq</th><th>Message</th></tr>";
+    }
+    renderBandButtons();
+    drawDisplay();
+    renderDecodes();
+  }
+
   function updateRigUi() {
     $("dialFreq").textContent = fmtFreq(state.dialFreqHz);
     const rp = $("rigPill");
@@ -535,11 +621,7 @@
       tp.className = "pill ok";
     }
     $("tuneBtn").classList.toggle("active", state.transmitting);
-
-    document.querySelectorAll("#bandBtns button").forEach(btn => {
-      const bhz = Number(btn.dataset.hz);
-      btn.classList.toggle("active", Math.abs(bhz - state.dialFreqHz) < 5000);
-    });
+    renderBandButtons();
   }
 
   function updateRxMeter(db) {
@@ -552,7 +634,7 @@
     $("rxMeterVal").textContent = `${db.toFixed(1)} dB`;
   }
 
-  function makeDecodeRow(d, addSep) {
+  function makeFtRow(d, addSep) {
     const tr = document.createElement("tr");
     const isRxMatch = Math.abs(d.freq_hz - state.rxFreqHz) <= 100;
     if (d.is_cq) tr.classList.add("cq");
@@ -572,33 +654,114 @@
     return tr;
   }
 
+  function makeWsprRow(d, addSep) {
+    const tr = document.createElement("tr");
+    tr.classList.add("wspr-row");
+    if (addSep) tr.classList.add("period-sep");
+    const freqStr = d.rf_freq_mhz ? Number(d.rf_freq_mhz).toFixed(6) : ((d.dial_freq_hz + d.freq_hz) / 1e6).toFixed(6);
+    const pwrStr = (d.power_dbm !== undefined && d.power_dbm >= 0) ? String(d.power_dbm) : "--";
+    tr.innerHTML =
+      `<td>${d.utc}</td>` +
+      `<td style="text-align:right">${d.snr >= 0 ? "+" : ""}${d.snr}</td>` +
+      `<td style="text-align:right">${Number(d.dt).toFixed(1)}</td>` +
+      `<td style="text-align:right; color:#79c0ff">${freqStr}</td>` +
+      `<td style="text-align:right">${d.drift ?? 0}</td>` +
+      `<td style="font-weight:700; color:#d2f8fb"></td>` +
+      `<td></td>` +
+      `<td style="text-align:right">${pwrStr}</td>`;
+    tr.children[5].textContent = d.callsign || d.message || "";
+    tr.children[6].textContent = d.grid || "";
+    return tr;
+  }
+
   function renderDecodes() {
-    const cqOnly = $("cqOnlyChk").checked;
     const q = $("filterInput").value.trim().toUpperCase();
     const bandBody = $("bandBody");
     const rxBody = $("rxBody");
     bandBody.innerHTML = "";
     rxBody.innerHTML = "";
 
+    if (state.mode === "WSPR") {
+      const wsprSpots = state.decodes.filter(d => d.mode === "WSPR");
+      let prevUtc = "";
+      let count = 0;
+      const byCall = new Map();
+      const grids = new Set();
+
+      for (const d of wsprSpots) {
+        const hay = `${d.callsign || ""} ${d.grid || ""} ${d.message || ""}`.toUpperCase();
+        if (q && !hay.includes(q)) continue;
+        const sep = prevUtc && prevUtc !== d.utc;
+        prevUtc = d.utc;
+        bandBody.appendChild(makeWsprRow(d, sep));
+        count++;
+
+        const call = d.callsign || d.message || "?";
+        if (d.grid) grids.add(d.grid);
+        const cur = byCall.get(call);
+        if (!cur) {
+          byCall.set(call, {
+            call,
+            grid: d.grid || "",
+            bestSnr: d.snr,
+            pwr: d.power_dbm,
+            count: 1,
+            lastUtc: d.utc,
+          });
+        } else {
+          cur.count++;
+          if (d.snr > cur.bestSnr) cur.bestSnr = d.snr;
+          if (d.grid) cur.grid = d.grid;
+          if (d.power_dbm >= 0) cur.pwr = d.power_dbm;
+          cur.lastUtc = d.utc;
+        }
+      }
+
+      const sorted = Array.from(byCall.values()).sort((a, b) => b.bestSnr - a.bestSnr);
+      for (const s of sorted) {
+        const tr = document.createElement("tr");
+        tr.classList.add("wspr-row");
+        tr.innerHTML =
+          `<td style="font-weight:700; color:#d2f8fb"></td>` +
+          `<td></td>` +
+          `<td style="text-align:right">${s.bestSnr >= 0 ? "+" : ""}${s.bestSnr}</td>` +
+          `<td style="text-align:right">${s.pwr >= 0 ? s.pwr : "--"}</td>` +
+          `<td style="text-align:right">${s.count}</td>` +
+          `<td>${s.lastUtc}</td>`;
+        tr.children[0].textContent = s.call;
+        tr.children[1].textContent = s.grid;
+        rxBody.appendChild(tr);
+      }
+
+      $("decodeCount").textContent = String(count);
+      $("rxDecodeCount").textContent = String(sorted.length);
+      $("wsprStatsPill").textContent = `${sorted.length} calls · ${grids.size} grids`;
+      $("bandPane").scrollTop = $("bandPane").scrollHeight;
+      return;
+    }
+
+    // FT8 / FT4 view
+    const cqOnly = $("cqOnlyChk").checked;
     let prevBandUtc = "";
     let prevRxUtc = "";
     let bandCount = 0;
     let rxCount = 0;
 
     for (const d of state.decodes) {
+      if (d.mode === "WSPR") continue;
       const txt = (d.message || d.raw || "").toUpperCase();
       if (cqOnly && !d.is_cq) continue;
       if (q && !txt.includes(q)) continue;
 
       const sepB = prevBandUtc && prevBandUtc !== d.utc;
       prevBandUtc = d.utc;
-      bandBody.appendChild(makeDecodeRow(d, sepB));
+      bandBody.appendChild(makeFtRow(d, sepB));
       bandCount++;
 
       if (Math.abs(d.freq_hz - state.rxFreqHz) <= 100) {
         const sepR = prevRxUtc && prevRxUtc !== d.utc;
         prevRxUtc = d.utc;
-        rxBody.appendChild(makeDecodeRow(d, sepR));
+        rxBody.appendChild(makeFtRow(d, sepR));
         rxCount++;
       }
     }
@@ -644,13 +807,13 @@
         state.transmitting = !!st.transmitting;
         state.ptt = !!st.ptt;
         state.rigOnline = !!st.rig_online;
-        $("modeSel").value = state.mode;
         $("depthSel").value = String(st.decode_depth || 3);
+        updateModeUi();
         updateRigUi();
         if (st.rx_level_db > -90) updateRxMeter(st.rx_level_db);
         syncRxTxInputs(false);
 
-        const hist = await rpc("get_decodes", { limit: 150 });
+        const hist = await rpc("get_decodes", { limit: 200 });
         if (hist && Array.isArray(hist.decodes)) {
           state.decodes = hist.decodes;
           renderDecodes();
@@ -665,7 +828,6 @@
         const buf = ev.data;
         if (buf.byteLength < 16) return;
         const dv = new DataView(buf);
-        // Magic "FJXS"
         if (dv.getUint8(0) !== 0x46 || dv.getUint8(1) !== 0x4A ||
             dv.getUint8(2) !== 0x58 || dv.getUint8(3) !== 0x53) return;
         const binCount = dv.getUint16(6, true);
@@ -695,11 +857,15 @@
         if (p.freq_hz > 0) state.dialFreqHz = p.freq_hz;
         state.ptt = !!p.ptt;
         updateRigUi();
+      } else if (m === "event.mode_changed") {
+        state.mode = p.mode || state.mode;
+        state.trPeriod = p.tr_period || state.trPeriod;
+        updateModeUi();
       } else if (m === "event.rx_level") {
         updateRxMeter(Number(p.db || 0));
       } else if (m === "event.decode") {
         state.decodes.push(p);
-        if (state.decodes.length > 400) state.decodes.splice(0, state.decodes.length - 400);
+        if (state.decodes.length > 500) state.decodes.splice(0, state.decodes.length - 500);
         renderDecodes();
       } else if (m === "event.tx_state") {
         state.transmitting = !!p.transmitting;
@@ -724,13 +890,6 @@
   }
 
   // --- UI event handlers ---
-  document.querySelectorAll("#bandBtns button").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const hz = Number(btn.dataset.hz);
-      rpc("rig.set_freq", { freq_hz: hz }).catch(e => appendLog(`set_freq: ${e}`, true));
-    });
-  });
-
   $("setFreqBtn").addEventListener("click", () => {
     const hz = Number($("customFreq").value);
     if (hz > 0) rpc("rig.set_freq", { freq_hz: hz }).catch(e => appendLog(`set_freq: ${e}`, true));
@@ -739,9 +898,18 @@
 
   $("modeSel").addEventListener("change", () => {
     const mode = $("modeSel").value;
+    const curBand = detectBandLabel(state.dialFreqHz);
     rpc("engine.set_mode", { mode }).then(r => {
       state.mode = r.mode;
       state.trPeriod = r.tr_period;
+      updateModeUi();
+      // Auto-tune to the matching band's standard dial freq for the newly chosen mode
+      if (curBand && BAND_PRESETS[state.mode]) {
+        const match = BAND_PRESETS[state.mode].find(b => b.label === curBand);
+        if (match && match.hz !== state.dialFreqHz) {
+          rpc("rig.set_freq", { freq_hz: match.hz }).catch(() => {});
+        }
+      }
     }).catch(e => appendLog(`set_mode: ${e}`, true));
   });
 
@@ -768,18 +936,23 @@
     rpc("tx.halt").catch(e => appendLog(`tx.halt: ${e}`, true));
   });
 
-  $("paletteSel").addEventListener("change", () => {
-    colorLut = makeLut($("paletteSel").value);
-  });
+  $("paletteSel").addEventListener("change", () => { colorLut = makeLut($("paletteSel").value); });
   $("wfSubChk").addEventListener("change", () => {
     rpc("spectrum.subscribe", { enable: $("wfSubChk").checked }).catch(() => {});
   });
   $("cqOnlyChk").addEventListener("change", renderDecodes);
   $("filterInput").addEventListener("input", renderDecodes);
-  $("clearBtn").addEventListener("click", () => { state.decodes = []; renderDecodes(); });
+  $("clearBtn").addEventListener("click", () => {
+    if (state.mode === "WSPR") {
+      state.decodes = state.decodes.filter(d => d.mode !== "WSPR");
+    } else {
+      state.decodes = state.decodes.filter(d => d.mode === "WSPR");
+    }
+    renderDecodes();
+  });
   $("logToggle").addEventListener("click", () => { $("logDrawer").classList.toggle("open"); });
 
-  // Live UTC clock & FT8/FT4 slot bar
+  // Live UTC clock & FT8/FT4/WSPR slot progress bar
   setInterval(() => {
     const now = new Date();
     const hh = String(now.getUTCHours()).padStart(2, "0");
@@ -788,10 +961,21 @@
     $("utcClock").textContent = `${hh}:${mm}:${ss} UTC`;
 
     const secInDay = (now.getTime() % 86400000) / 1000.0;
-    const frac = (secInDay % state.trPeriod) / state.trPeriod;
-    $("slotFill").style.width = `${(frac * 100).toFixed(1)}%`;
+    const pos = secInDay % state.trPeriod;
+    const frac = pos / state.trPeriod;
+    const fill = $("slotFill");
+    fill.style.width = `${(frac * 100).toFixed(1)}%`;
+
+    if (state.mode === "WSPR") {
+      fill.className = "slot-fill " + (pos >= 114 ? "wspr-dec" : "wspr-rx");
+      $("slotText").textContent = `${String(Math.floor(pos)).padStart(3, "0")} / 120s`;
+    } else {
+      fill.className = "slot-fill";
+      $("slotText").textContent = `${String(Math.floor(pos)).padStart(2, "0")} / ${state.trPeriod}s`;
+    }
   }, 150);
 
+  updateModeUi();
   resizeCanvas();
   connectWs();
 })();

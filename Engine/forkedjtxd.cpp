@@ -88,13 +88,15 @@ int main(int argc, char *argv[])
       QStringLiteral("INI config path"), QStringLiteral("path"),
       QDir::homePath() + QStringLiteral("/.config/WSJT-X.ini"));
   QCommandLineOption modeOpt(QStringList() << "m" << "mode",
-      QStringLiteral("Initial mode: FT8 or FT4 (default: FT8)"), QStringLiteral("mode"), QStringLiteral("FT8"));
+      QStringLiteral("Initial mode: FT8, FT4, or WSPR (default: FT8)"), QStringLiteral("mode"), QStringLiteral("FT8"));
   QCommandLineOption depthOpt(QStringLiteral("depth"),
       QStringLiteral("Decode depth: 1=Fast, 2=Normal, 3=Deep (default: 3)"), QStringLiteral("1-3"), QStringLiteral("3"));
   QCommandLineOption freqOpt(QStringList() << "f" << "freq",
       QStringLiteral("Initial dial frequency in Hz (optional)"), QStringLiteral("hz"));
   QCommandLineOption jt9Opt(QStringLiteral("jt9"),
       QStringLiteral("Path to jt9 decoder binary"), QStringLiteral("path"));
+  QCommandLineOption wsprdOpt(QStringLiteral("wsprd"),
+      QStringLiteral("Path to wsprd decoder binary"), QStringLiteral("path"));
   QCommandLineOption noRigOpt(QStringLiteral("no-rig"),
       QStringLiteral("Disable CAT rig control"));
   QCommandLineOption noAutostartOpt(QStringLiteral("no-autostart"),
@@ -110,6 +112,7 @@ int main(int argc, char *argv[])
   parser.addOption(depthOpt);
   parser.addOption(freqOpt);
   parser.addOption(jt9Opt);
+  parser.addOption(wsprdOpt);
   parser.addOption(noRigOpt);
   parser.addOption(noAutostartOpt);
   parser.addOption(verboseOpt);
@@ -128,6 +131,7 @@ int main(int argc, char *argv[])
   engine.set_mode_name(parser.value(modeOpt));
   engine.set_decode_depth(parser.value(depthOpt).toInt());
   if (parser.isSet(jt9Opt)) engine.set_jt9_path(parser.value(jt9Opt));
+  if (parser.isSet(wsprdOpt)) engine.set_wsprd_path(parser.value(wsprdOpt));
   if (parser.isSet(noRigOpt)) engine.set_use_rig(false);
 
   bool freq_applied = false;

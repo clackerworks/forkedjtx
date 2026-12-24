@@ -61,11 +61,13 @@ int main(int argc, char *argv[])
       QStringLiteral("INI config path"), QStringLiteral("path"),
       QDir::homePath() + QStringLiteral("/.config/WSJT-X.ini"));
   QCommandLineOption modeOpt(QStringList() << "m" << "mode",
-      QStringLiteral("Mode: FT8 or FT4 (default: FT8)"), QStringLiteral("mode"), QStringLiteral("FT8"));
+      QStringLiteral("Mode: FT8, FT4, or WSPR (default: FT8)"), QStringLiteral("mode"), QStringLiteral("FT8"));
   QCommandLineOption depthOpt(QStringLiteral("depth"),
       QStringLiteral("Decode depth: 1=Fast, 2=Normal, 3=Deep (default: 3)"), QStringLiteral("1-3"), QStringLiteral("3"));
   QCommandLineOption jt9Opt(QStringLiteral("jt9"),
       QStringLiteral("Path to jt9 decoder binary"), QStringLiteral("path"));
+  QCommandLineOption wsprdOpt(QStringLiteral("wsprd"),
+      QStringLiteral("Path to wsprd decoder binary"), QStringLiteral("path"));
   QCommandLineOption freqOpt(QStringList() << "f" << "freq",
       QStringLiteral("Dial frequency in Hz (optional; leaves rig as-is if omitted)"), QStringLiteral("hz"));
   QCommandLineOption durationOpt(QStringList() << "d" << "duration",
@@ -80,6 +82,7 @@ int main(int argc, char *argv[])
   parser.addOption(modeOpt);
   parser.addOption(depthOpt);
   parser.addOption(jt9Opt);
+  parser.addOption(wsprdOpt);
   parser.addOption(freqOpt);
   parser.addOption(durationOpt);
   parser.addOption(jsonOpt);
@@ -102,6 +105,7 @@ int main(int argc, char *argv[])
   engine.set_mode_name(parser.value(modeOpt));
   engine.set_decode_depth(parser.value(depthOpt).toInt());
   if (parser.isSet(jt9Opt)) engine.set_jt9_path(parser.value(jt9Opt));
+  if (parser.isSet(wsprdOpt)) engine.set_wsprd_path(parser.value(wsprdOpt));
   if (parser.isSet(noRigOpt)) engine.set_use_rig(false);
 
   QObject::connect(&engine, &forkedjtx::ForkedJTXEngine::status_message, &app, [&](QString const& m) {

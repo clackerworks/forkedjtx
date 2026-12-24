@@ -6,10 +6,13 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QProcessEnvironment>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QThread>
+#include <QtEndian>
 
 #include "Decoder/decodedtext.h"
 
@@ -19,7 +22,7 @@ namespace forkedjtx {
 
 QJsonObject DecodedMessage::to_json() const
 {
-  return QJsonObject {
+  QJsonObject o {
     {QStringLiteral("utc"), utc},
     {QStringLiteral("snr"), snr},
     {QStringLiteral("dt"), dt},
@@ -30,6 +33,14 @@ QJsonObject DecodedMessage::to_json() const
     {QStringLiteral("is_cq"), is_cq},
     {QStringLiteral("raw"), raw}
   };
+  if (mode == QLatin1String("WSPR")) {
+    o.insert(QStringLiteral("rf_freq_mhz"), rf_freq_mhz);
+    o.insert(QStringLiteral("drift"), drift);
+    o.insert(QStringLiteral("callsign"), callsign);
+    o.insert(QStringLiteral("grid"), grid);
+    o.insert(QStringLiteral("power_dbm"), power_dbm);
+  }
+  return o;
 }
 
 ForkedJTXEngine::ForkedJTXEngine(EngineConfig * config, QObject * parent)
@@ -55,6 +66,11 @@ ForkedJTXEngine::ForkedJTXEngine(EngineConfig * config, QObject * parent)
   connect(&proc_jt9_, &QProcess::readyReadStandardError, this, &ForkedJTXEngine::on_jt9_stderr);
   connect(&proc_jt9_, static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
           this, &ForkedJTXEngine::on_jt9_finished);
+
+  connect(&proc_wsprd_, &QProcess::readyReadStandardOutput, this, &ForkedJTXEngine::on_wsprd_stdout);
+  connect(&proc_wsprd_, &QProcess::readyReadStandardError, this, &ForkedJTXEngine::on_wsprd_stderr);
+  connect(&proc_wsprd_, static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
+          this, &ForkedJTXEngine::on_wsprd_finished);
 
   connect(&rig_, &RigController::rig_update, this, &ForkedJTXEngine::on_rig_update);
   connect(&rig_, &RigController::rig_failure, this, &ForkedJTXEngine::on_rig_failure);
@@ -121,13 +137,24 @@ void ForkedJTXEngine::set_mode_name(QString const& mode)
     mode_name_ = QStringLiteral("FT4");
     tr_period_ = 7.5;
     samples_per_fft_ = 3456;
+  } else if (m == QLatin1String("WSPR")) {
+    mode_name_ = QStringLiteral("WSPR");
+    tr_period_ = 120.0;
+    samples_per_fft_ = 3456;
   } else {
     mode_name_ = QStringLiteral("FT8");
     tr_period_ = 15.0;
     samples_per_fft_ = 3456;
   }
+  has_pending_decode_ = false;
+  last_wspr_slot_ = -1;
   detector_.setTRPeriod(tr_period_);
   detector_.setBlockSize(samples_per_fft_);
+  if (running_) {
+    detector_.reset();
+    Q_EMIT status_message(QStringLiteral("Mode changed to %1 (period=%2 s)")
+                              .arg(mode_name_).arg(tr_period_, 0, 'f', 1));
+  }
 }
 
 void ForkedJTXEngine::set_decode_depth(int depth)
@@ -158,6 +185,26 @@ QString ForkedJTXEngine::find_jt9_binary() const
     QDir::homePath() + QStringLiteral("/src/wsjtx-git/build/jt9"),
     QDir::homePath() + QStringLiteral("/src/ws-3.2.0/build/jt9"),
     QStringLiteral("/usr/bin/jt9")
+  };
+  for (auto const& c : candidates) {
+    if (QFileInfo(c).isExecutable()) {
+      return c;
+    }
+  }
+  return QString();
+}
+
+QString ForkedJTXEngine::find_wsprd_binary() const
+{
+  if (!wsprd_path_.isEmpty() && QFileInfo::exists(wsprd_path_)) {
+    return wsprd_path_;
+  }
+  QStringList candidates {
+    QCoreApplication::applicationDirPath() + QStringLiteral("/wsprd"),
+    QStringLiteral("/usr/local/bin/wsprd"),
+    QDir::homePath() + QStringLiteral("/src/wsjtx-git/build/wsprd"),
+    QDir::homePath() + QStringLiteral("/src/ws-3.2.0/build/wsprd"),
+    QStringLiteral("/usr/bin/wsprd")
   };
   for (auto const& c : candidates) {
     if (QFileInfo(c).isExecutable()) {
@@ -227,7 +274,7 @@ bool ForkedJTXEngine::start_jt9_process()
 void ForkedJTXEngine::stop_jt9_process()
 {
   if (proc_jt9_.state() != QProcess::NotRunning) {
-    to_jt9(0, 999, 1); // signal jt9a.f90 clean exit
+    to_jt9(0, 999, 1);
     if (!proc_jt9_.waitForFinished(2000)) {
       proc_jt9_.terminate();
       if (!proc_jt9_.waitForFinished(1000)) {
@@ -238,6 +285,21 @@ void ForkedJTXEngine::stop_jt9_process()
   }
   if (mem_jt9_.isAttached()) {
     mem_jt9_.detach();
+  }
+}
+
+void ForkedJTXEngine::stop_wsprd_process()
+{
+  if (proc_wsprd_.state() != QProcess::NotRunning) {
+    proc_wsprd_.terminate();
+    if (!proc_wsprd_.waitForFinished(1500)) {
+      proc_wsprd_.kill();
+      proc_wsprd_.waitForFinished(1000);
+    }
+  }
+  if (!wspr_active_wav_.isEmpty()) {
+    QFile::remove(wspr_active_wav_);
+    wspr_active_wav_.clear();
   }
 }
 
@@ -270,8 +332,6 @@ bool ForkedJTXEngine::start()
   detector_.setTRPeriod(tr_period_);
   detector_.setBlockSize(samples_per_fft_);
 
-  // Cache device lists & resolve both audio devices BEFORE starting capture:
-  // Qt5 libqtaudio_alsa availableDevices() breaks an active QAlsaAudioInput stream.
   cached_audio_inputs_ = EngineConfig::available_audio_devices(QAudio::AudioInput);
   cached_audio_outputs_ = EngineConfig::available_audio_devices(QAudio::AudioOutput);
 
@@ -293,6 +353,7 @@ bool ForkedJTXEngine::start()
   decoder_busy_ = false;
   has_pending_decode_ = false;
   last_ihsym_ = 0;
+  last_wspr_slot_ = -1;
   active_period_utc_ = -1;
   decodes_in_period_ = 0;
   seen_in_period_.clear();
@@ -311,6 +372,7 @@ void ForkedJTXEngine::stop()
   if (use_rig_) {
     rig_.close();
   }
+  stop_wsprd_process();
   stop_jt9_process();
   Q_EMIT stopped();
 }
@@ -393,6 +455,184 @@ void ForkedJTXEngine::on_frames_written(qint64 kin64)
     if (ihsym == 21) {
       trigger_decode(ihsym, kin, true);
     }
+  } else if (mode_name_ == QLatin1String("WSPR")) {
+    // WSPR-2 transmission is 110.6s; decode at 114s (1,368,000 samples @ 12 kHz)
+    constexpr int kWsprSamples = 114 * 12000;
+    if (kin >= kWsprSamples) {
+      qint64 slot = QDateTime::currentMSecsSinceEpoch() / 120000LL;
+      if (slot != last_wspr_slot_) {
+        last_wspr_slot_ = slot;
+        trigger_wspr_decode(kin);
+      }
+    }
+  }
+}
+
+bool ForkedJTXEngine::write_wav_12k(QString const& path, short int const * samples, int count) const
+{
+  QFile f(path);
+  if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+    return false;
+  }
+  quint32 data_bytes = static_cast<quint32>(count) * 2u;
+  quint32 riff_size = 36u + data_bytes;
+  quint16 audio_fmt = 1u;   // PCM
+  quint16 channels = 1u;    // Mono
+  quint32 sample_rate = 12000u;
+  quint32 byte_rate = sample_rate * channels * 2u;
+  quint16 block_align = channels * 2u;
+  quint16 bits_per_sample = 16u;
+  quint32 fmt_chunk_size = 16u;
+
+  QByteArray hdr(44, '\0');
+  char * p = hdr.data();
+  std::memcpy(p + 0, "RIFF", 4);
+  qToLittleEndian(riff_size, reinterpret_cast<uchar *>(p + 4));
+  std::memcpy(p + 8, "WAVE", 4);
+  std::memcpy(p + 12, "fmt ", 4);
+  qToLittleEndian(fmt_chunk_size, reinterpret_cast<uchar *>(p + 16));
+  qToLittleEndian(audio_fmt, reinterpret_cast<uchar *>(p + 20));
+  qToLittleEndian(channels, reinterpret_cast<uchar *>(p + 22));
+  qToLittleEndian(sample_rate, reinterpret_cast<uchar *>(p + 24));
+  qToLittleEndian(byte_rate, reinterpret_cast<uchar *>(p + 28));
+  qToLittleEndian(block_align, reinterpret_cast<uchar *>(p + 32));
+  qToLittleEndian(bits_per_sample, reinterpret_cast<uchar *>(p + 34));
+  std::memcpy(p + 36, "data", 4);
+  qToLittleEndian(data_bytes, reinterpret_cast<uchar *>(p + 40));
+
+  if (f.write(hdr) != 44) return false;
+  qint64 bytes = static_cast<qint64>(data_bytes);
+  return f.write(reinterpret_cast<char const *>(samples), bytes) == bytes;
+}
+
+void ForkedJTXEngine::trigger_wspr_decode(int kin)
+{
+  if (proc_wsprd_.state() != QProcess::NotRunning) {
+    Q_EMIT status_message(QStringLiteral("WSPR decode skipped: previous wsprd still running"));
+    return;
+  }
+  QString wsprd_bin = find_wsprd_binary();
+  if (wsprd_bin.isEmpty()) {
+    Q_EMIT error_occurred(QStringLiteral("Could not locate wsprd binary (pass --wsprd <path>)"));
+    return;
+  }
+
+  constexpr int kWsprSamples = 114 * 12000;
+  int copy_n = qMin(kin, kWsprSamples);
+
+  qint64 now_ms = QDateTime::currentMSecsSinceEpoch();
+  qint64 slot_start_ms = (now_ms / 120000LL) * 120000LL;
+  QDateTime slot_dt = QDateTime::fromMSecsSinceEpoch(slot_start_ms, Qt::UTC);
+  // wsprd parses YYMMDD_HHMM directly from the 11 chars before ".wav"
+  QString stamp = slot_dt.toString(QStringLiteral("yyMMdd_HHmm"));
+  QString wav_path = temp_dir_.path() + QLatin1Char('/') + stamp + QStringLiteral(".wav");
+
+  if (!write_wav_12k(wav_path, dec_data.d2, copy_n)) {
+    Q_EMIT error_occurred(QStringLiteral("Failed to write WSPR WAV file: %1").arg(wav_path));
+    return;
+  }
+
+  QDir().mkpath(data_dir_);
+  wspr_active_wav_ = wav_path;
+  wspr_decode_dial_hz_ = dial_freq_hz_;
+  wspr_decodes_in_cycle_ = 0;
+
+  QStringList args;
+  if (decode_depth_ == 1) {
+    args << QStringLiteral("-qB");
+  } else if (decode_depth_ == 2) {
+    args << QStringLiteral("-C") << QStringLiteral("500") << QStringLiteral("-o") << QStringLiteral("4");
+  } else {
+    args << QStringLiteral("-C") << QStringLiteral("500") << QStringLiteral("-o") << QStringLiteral("4") << QStringLiteral("-d");
+  }
+  args << QStringLiteral("-w") // wideband +/- 150 Hz around 1500 Hz
+       << QStringLiteral("-a") << data_dir_
+       << QStringLiteral("-f") << QString::number(static_cast<double>(wspr_decode_dial_hz_) / 1.0e6, 'f', 6)
+       << wav_path;
+
+  Q_EMIT status_message(QStringLiteral("Decode pass: WSPR utc=%1 dial=%2 MHz depth=%3 rx=%4 dB")
+                            .arg(slot_dt.toString(QStringLiteral("HHmm")))
+                            .arg(static_cast<double>(wspr_decode_dial_hz_) / 1.0e6, 0, 'f', 6)
+                            .arg(decode_depth_)
+                            .arg(last_rx_db_, 0, 'f', 1));
+  proc_wsprd_.start(wsprd_bin, args, QIODevice::ReadOnly | QIODevice::Unbuffered);
+}
+
+void ForkedJTXEngine::on_wsprd_stdout()
+{
+  static const QRegularExpression ws_re(QStringLiteral("\\s+"));
+  while (proc_wsprd_.canReadLine()) {
+    QString line = QString::fromLatin1(proc_wsprd_.readLine()).trimmed();
+    if (line.isEmpty()) continue;
+    if (line.contains(QStringLiteral("<DecodeFinished>"))) {
+      Q_EMIT status_message(QStringLiteral("WSPR decode finished (%1 spots)").arg(wspr_decodes_in_cycle_));
+      Q_EMIT decode_cycle_finished(wspr_decodes_in_cycle_);
+      continue;
+    }
+
+    // Format from wsprd.c: "HHMM SNR DT FREQ_MHZ DRIFT CALL GRID PWR" (7 or 8 tokens)
+    QStringList f = line.split(ws_re, Qt::SkipEmptyParts);
+    if (f.size() < 6) continue;
+
+    bool ok_snr = false, ok_dt = false, ok_freq = false, ok_drift = false;
+    int snr = f[1].toInt(&ok_snr);
+    double dt = f[2].toDouble(&ok_dt);
+    double rf_mhz = f[3].toDouble(&ok_freq);
+    int drift = f[4].toInt(&ok_drift);
+    if (!ok_snr || !ok_dt || !ok_freq || !ok_drift) continue;
+
+    DecodedMessage msg;
+    msg.mode = QStringLiteral("WSPR");
+    msg.utc = f[0];
+    msg.snr = snr;
+    msg.dt = std::round(dt * 10.0) / 10.0;
+    msg.rf_freq_mhz = rf_mhz;
+    msg.drift = drift;
+    msg.dial_freq_hz = wspr_decode_dial_hz_;
+    if (wspr_decode_dial_hz_ > 0) {
+      msg.freq_hz = static_cast<int>(std::lround(rf_mhz * 1.0e6 - static_cast<double>(wspr_decode_dial_hz_)));
+    } else {
+      msg.freq_hz = 1500;
+    }
+    msg.callsign = f[5];
+    if (f.size() >= 8) {
+      msg.grid = f[6];
+      msg.power_dbm = f[7].toInt();
+    } else if (f.size() == 7) {
+      bool ok_pwr = false;
+      int p = f[6].toInt(&ok_pwr);
+      if (ok_pwr) msg.power_dbm = p; else msg.grid = f[6];
+    }
+    msg.message = f.mid(5).join(QChar(' '));
+    msg.is_cq = false;
+    msg.raw = line;
+
+    ++wspr_decodes_in_cycle_;
+    recent_decodes_.append(msg);
+    if (recent_decodes_.size() > kMaxRecentDecodes) {
+      recent_decodes_.remove(0, recent_decodes_.size() - kMaxRecentDecodes);
+    }
+    Q_EMIT decode_received(msg);
+  }
+}
+
+void ForkedJTXEngine::on_wsprd_stderr()
+{
+  auto err = QString::fromLocal8Bit(proc_wsprd_.readAllStandardError()).trimmed();
+  if (!err.isEmpty()) {
+    Q_EMIT status_message(QStringLiteral("wsprd stderr: %1").arg(err));
+  }
+}
+
+void ForkedJTXEngine::on_wsprd_finished(int exit_code, QProcess::ExitStatus status)
+{
+  if (!wspr_active_wav_.isEmpty()) {
+    QFile::remove(wspr_active_wav_);
+    wspr_active_wav_.clear();
+  }
+  if (running_ && (status != QProcess::NormalExit || exit_code != 0)) {
+    Q_EMIT error_occurred(QStringLiteral("wsprd exited abnormally (code=%1 status=%2)")
+                              .arg(exit_code).arg(static_cast<int>(status)));
   }
 }
 

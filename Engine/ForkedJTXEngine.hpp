@@ -39,12 +39,19 @@ struct DecodedMessage
   bool is_cq {false};
   QString raw;
 
+  // WSPR-specific metadata (populated when mode == "WSPR")
+  double rf_freq_mhz {0.0};
+  int drift {0};
+  QString callsign;
+  QString grid;
+  int power_dbm {-1};
+
   QJsonObject to_json() const;
 };
 
 // Headless digital-mode engine (QCoreApplication-compatible, zero QtWidgets).
 // Owns EngineConfig, RigController, SoundInput/Detector, SoundOutput/ToneGenerator,
-// FFT spectrum calculation, QSharedMemory (dec_data_t), and the jt9 subprocess.
+// FFT spectrum calculation, QSharedMemory (dec_data_t), jt9 (FT8/FT4), and wsprd (WSPR).
 class ForkedJTXEngine final : public QObject
 {
   Q_OBJECT
@@ -57,8 +64,9 @@ public:
   ~ForkedJTXEngine() override;
 
   void set_jt9_path(QString const& path) { jt9_path_ = path; }
+  void set_wsprd_path(QString const& path) { wsprd_path_ = path; }
   void set_data_dir(QString const& dir) { data_dir_ = dir; }
-  void set_mode_name(QString const& mode); // "FT8" or "FT4"
+  void set_mode_name(QString const& mode); // "FT8", "FT4", or "WSPR"
   void set_decode_depth(int depth);        // 1=Fast, 2=Normal, 3=Deep
   void set_rx_tx_freq(int rx_hz, int tx_hz);
   void set_decode_band_limits(int low_hz, int high_hz);
@@ -74,8 +82,6 @@ public:
   RigController * rig_controller() { return &rig_; }
   Transceiver::TransceiverState last_rig_state() const { return last_rig_state_; }
 
-  // Cached before audio capture starts (calling QAudioDeviceInfo::availableDevices()
-  // while ALSA capture is active breaks Qt5 libqtaudio_alsa).
   QStringList cached_audio_inputs() const { return cached_audio_inputs_; }
   QStringList cached_audio_outputs() const { return cached_audio_outputs_; }
 
@@ -108,6 +114,9 @@ private Q_SLOTS:
   void on_jt9_stdout();
   void on_jt9_stderr();
   void on_jt9_finished(int exit_code, QProcess::ExitStatus status);
+  void on_wsprd_stdout();
+  void on_wsprd_stderr();
+  void on_wsprd_finished(int exit_code, QProcess::ExitStatus status);
   void on_rig_update(Transceiver::TransceiverState const& state);
   void on_rig_failure(QString const& reason);
 
@@ -119,13 +128,17 @@ private:
   void compute_spectrum(int kin);
 
   QString find_jt9_binary() const;
+  QString find_wsprd_binary() const;
   bool init_shared_memory();
   bool start_jt9_process();
   void stop_jt9_process();
+  void stop_wsprd_process();
   void to_jt9(qint32 n, qint32 istart, qint32 idone);
   void populate_params(ParamsBlock & p, int ihsym, int kin, int & nutc_out);
   void trigger_decode(int ihsym, int kin, bool queue_if_busy);
   void dispatch_decode(ParamsBlock const& p, short int const * samples, int kin, double rx_db);
+  void trigger_wspr_decode(int kin);
+  bool write_wav_12k(QString const& path, short int const * samples, int count) const;
   void compute_rx_level(int kin);
 
   EngineConfig * config_;
@@ -137,8 +150,10 @@ private:
 
   QSharedMemory mem_jt9_;
   QProcess proc_jt9_;
+  QProcess proc_wsprd_;
   QTemporaryDir temp_dir_;
   QString jt9_path_;
+  QString wsprd_path_;
   QString data_dir_;
   QString shm_key_;
 
@@ -148,7 +163,7 @@ private:
   QString mode_name_ {"FT8"};
   int decode_depth_ {3};
   double tr_period_ {15.0};
-  int samples_per_fft_ {3456}; // FT8 half-symbol at 12 kHz (3456)
+  int samples_per_fft_ {3456}; // 3456 @ 12kHz (~288 ms) for FT8/FT4/WSPR
   int rx_freq_hz_ {1500};
   int tx_freq_hz_ {1500};
   int nfa_ {200};
@@ -166,14 +181,22 @@ private:
   int decodes_in_period_ {0};
   QSet<QString> seen_in_period_;
   QVector<DecodedMessage> recent_decodes_;
-  static constexpr int kMaxRecentDecodes = 200;
+  static constexpr int kMaxRecentDecodes = 250;
 
+  // WSPR cycle state
+  qint64 last_wspr_slot_ {-1};
+  Radio::Frequency wspr_decode_dial_hz_ {0};
+  QString wspr_active_wav_;
+  int wspr_decodes_in_cycle_ {0};
+
+  // Queued final FT8/FT4 decode snapshot
   bool has_pending_decode_ {false};
   ParamsBlock pending_params_ {};
   QVector<short int> pending_d2_;
   int pending_kin_ {0};
   double pending_rx_db_ {-99.0};
 
+  // FFTW3f spectrum state
   float * fft_in_ {nullptr};
   float (*fft_out_)[2] {nullptr};
   fftwf_plan_s * fft_plan_ {nullptr};
