@@ -112,26 +112,38 @@ bool parse_jt9_decode_line(std::string const& line, DecodedMessage & msg)
 
 } // namespace
 
-JsonValue DecodedMessage::to_json() const
+static std::string clean_tsv(std::string s)
 {
-  JsonValue o = JsonValue::object();
-  o.set("utc", utc);
-  o.set("snr", snr);
-  o.set("dt", dt);
-  o.set("freq_hz", freq_hz);
-  o.set("mode", mode);
-  o.set("message", message);
-  o.set("dial_freq_hz", static_cast<int64_t>(dial_freq_hz));
-  o.set("is_cq", is_cq);
-  o.set("raw", raw);
-  if (mode == "WSPR") {
-    o.set("rf_freq_mhz", rf_freq_mhz);
-    o.set("drift", drift);
-    o.set("callsign", callsign);
-    o.set("grid", grid);
-    o.set("power_dbm", power_dbm);
+  for (char & c : s) {
+    if (c == '\t' || c == '\r' || c == '\n') c = ' ';
   }
-  return o;
+  return s;
+}
+
+std::string DecodedMessage::to_tsv() const
+{
+  char num[64];
+  std::snprintf(num, sizeof(num), "%.1f", dt);
+  std::ostringstream oss;
+  oss << clean_tsv(mode) << '\t'
+      << clean_tsv(utc) << '\t'
+      << snr << '\t'
+      << num << '\t'
+      << freq_hz << '\t'
+      << dial_freq_hz << '\t'
+      << (is_cq ? 1 : 0) << '\t'
+      << clean_tsv(message) << '\t'
+      << clean_tsv(raw);
+  if (mode == "WSPR") {
+    char rf[32];
+    std::snprintf(rf, sizeof(rf), "%.6f", rf_freq_mhz);
+    oss << '\t' << rf
+        << '\t' << drift
+        << '\t' << clean_tsv(callsign)
+        << '\t' << clean_tsv(grid)
+        << '\t' << power_dbm;
+  }
+  return oss.str();
 }
 
 ForkedJTXEngine::ForkedJTXEngine(EngineConfig * config)
@@ -636,12 +648,16 @@ bool ForkedJTXEngine::start()
 
   std::string in_dev = config_->resolve_audio_input();
   std::string out_dev = config_->resolve_audio_output();
-  sound_out_.setFormat(out_dev, config_->audio_output_channel() == AudioDevice::Mono ? 1u : 2u, 4096);
-  sound_out_.resetAttenuation();
+  sound_out_.set_format(out_dev, config_->audio_output_channel(), 4096);
+  sound_out_.reset_attenuation();
+  detector_.reset();
 
   emit_status("Opening RX audio (ALSA): " + in_dev + " (ch=" +
-              std::to_string(static_cast<int>(config_->audio_input_channel())) + ")");
-  sound_in_.start(in_dev, -1, &detector_, 4u, config_->audio_input_channel());
+              audio_channel_to_string(config_->audio_input_channel()) + ")");
+  sound_in_.start(in_dev, 48000u, config_->audio_input_channel(),
+                  [this](int16_t const * samples, size_t n) {
+                    detector_.process_samples(samples, n);
+                  });
 
   if (use_rig_) {
     rig_.open(true);
@@ -680,7 +696,6 @@ void ForkedJTXEngine::stop()
   }
   stop_tune();
   sound_in_.stop();
-  detector_.close();
   if (use_rig_) {
     rig_.close();
   }
@@ -715,11 +730,13 @@ void ForkedJTXEngine::start_tune(double audio_hz)
   if (!running_.load() || transmitting_.load()) return;
   tone_gen_.set_frequency(audio_hz);
   tone_gen_.set_amplitude(0.95);
-  tone_gen_.start(config_->audio_output_channel());
+  tone_gen_.reset();
   if (use_rig_) {
     rig_.set_ptt(true);
   }
-  sound_out_.restart(&tone_gen_);
+  sound_out_.start([this](int16_t * out, size_t frames) {
+    return tone_gen_.generate(out, frames);
+  });
   transmitting_.store(true);
 
   std::function<void(bool)> cb;
@@ -734,7 +751,6 @@ void ForkedJTXEngine::stop_tune()
 {
   if (!transmitting_.exchange(false)) return;
   sound_out_.stop();
-  tone_gen_.close();
   if (use_rig_) {
     rig_.set_ptt(false);
   }
@@ -1234,7 +1250,7 @@ void ForkedJTXEngine::on_rig_failure(std::string const& reason)
   emit_error("Rig failure: " + reason);
 }
 
-JsonValue ForkedJTXEngine::status_json() const
+EngineStatus ForkedJTXEngine::status() const
 {
   RigState rs = last_rig_state();
   size_t recent_cnt = 0;
@@ -1242,34 +1258,30 @@ JsonValue ForkedJTXEngine::status_json() const
     std::lock_guard<std::mutex> lk(recent_mu_);
     recent_cnt = recent_decodes_.size();
   }
-  JsonValue o = JsonValue::object();
-  o.set("running", running_.load());
-  o.set("mode", mode_name());
-  o.set("decode_depth", decode_depth_.load());
-  o.set("tr_period", tr_period_.load());
-  o.set("dial_freq_hz", static_cast<int64_t>(dial_freq_hz_.load()));
-  o.set("rx_freq_hz", rx_freq_hz_.load());
-  o.set("tx_freq_hz", tx_freq_hz_.load());
-  o.set("rx_level_db", std::round(last_rx_db_.load() * 10.0) / 10.0);
-  o.set("transmitting", transmitting_.load());
-  o.set("rig_online", rig_.is_online());
-  o.set("ptt", rs.ptt);
-  o.set("recent_decodes_count", static_cast<int64_t>(recent_cnt));
-  return o;
+  EngineStatus st;
+  st.running = running_.load();
+  st.mode = mode_name();
+  st.decode_depth = decode_depth_.load();
+  st.tr_period = tr_period_.load();
+  st.dial_freq_hz = dial_freq_hz_.load();
+  st.rx_freq_hz = rx_freq_hz_.load();
+  st.tx_freq_hz = tx_freq_hz_.load();
+  st.rx_level_db = std::round(last_rx_db_.load() * 10.0) / 10.0;
+  st.transmitting = transmitting_.load();
+  st.rig_online = rig_.is_online();
+  st.ptt = rs.ptt;
+  st.recent_decodes_count = recent_cnt;
+  return st;
 }
 
-JsonValue ForkedJTXEngine::recent_decodes_json(int limit) const
+std::vector<DecodedMessage> ForkedJTXEngine::recent_decodes(int limit) const
 {
-  JsonValue arr = JsonValue::array();
   std::lock_guard<std::mutex> lk(recent_mu_);
   int lim = std::max(0, limit);
   size_t start = (recent_decodes_.size() > static_cast<size_t>(lim))
                    ? (recent_decodes_.size() - static_cast<size_t>(lim))
                    : 0u;
-  for (size_t i = start; i < recent_decodes_.size(); ++i) {
-    arr.push_back(recent_decodes_[i].to_json());
-  }
-  return arr;
+  return std::vector<DecodedMessage>(recent_decodes_.begin() + start, recent_decodes_.end());
 }
 
 } // namespace forkedjtx

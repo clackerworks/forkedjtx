@@ -1,6 +1,6 @@
 # forkedjtx
 
-**forkedjtx** is a Linux-only, GPLv3 headless fork of [WSJT-X](https://sourceforge.net/projects/wsjt/) (originally by Joe Taylor K1JT, Steve Franke K9AN, Bill Somerville G4WJS, and contributors) that decouples the weak-signal digital mode radio/DSP engine into a lightweight local daemon (**`forkedjtxd`**) speaking JSON-RPC 2.0 + binary FFT waterfall frames over a UNIX domain socket, paired with thin frontends (Python WebSocket bridge + HTML5 Canvas Web UI, local CLI, or future TUI/FLTK).
+**forkedjtx** is a minimal, suckless-inspired, Linux-only GPLv3 headless fork of [WSJT-X](https://sourceforge.net/projects/wsjt/) (originally by Joe Taylor K1JT, Steve Franke K9AN, Bill Somerville G4WJS, and contributors). It decouples the weak-signal digital mode radio/DSP engine into a lightweight POSIX daemon (**`forkedjtxd`**) controlled over a plain-text, line-oriented UNIX domain socket (`socat` / `nc -U` / CLI), with an optional zero-dependency Python WebSocket bridge + HTML5 Canvas Web UI.
 
 ## Origin: The Debian Trixie `i386` + `libhamlib4t64` Bug
 
@@ -10,55 +10,62 @@ This fork started while debugging a QRP Labs QDX transceiver on a 32-bit `i386` 
 - Meanwhile, Debian `i386` stayed on 32-bit `time_t` for userspace (`libQt5Core`, `wsjtx`, `wsjtx-improved`).
 - Because `Transceiver/HamlibTransceiver.cpp` directly dereferences `rig_->state.pttport.type.ptt`, Debian Trixie `i386` `wsjtx` binaries read offset **`0x586c`** (`0x1e8` / 488 bytes too early), which is always `0` (`RIG_PTT_NONE`), so **Test PTT** silently skips calling `rig_set_ptt()`.
 
-### From ABI Workaround to Zero-Qt, Zero-Hamlib
+### From ABI Workaround to Zero-Qt, Zero-Hamlib, Zero-CMake
 
-Initially fixed by isolating `RIG->state` access in a `_TIME_BITS=64` C compatibility shim (`41c867d`), `forkedjtx` subsequently dropped Qt5, Boost.Log, and `libhamlib` altogether — replacing them with a pure C++17 + POSIX daemon (`termios` Kenwood/QDX serial CAT, `rigctld` TCP client, and `ioctl` DTR/RTS PTT) that eliminates both the ABI mismatch and all transitive GUI/radio/IPC framework dependencies.
+Initially fixed by isolating `RIG->state` access in a `_TIME_BITS=64` C compatibility shim (`41c867d`), `forkedjtx` subsequently dropped Qt5, Boost.Log, `libhamlib`, `cmake`, and embedded JSON parsing altogether — leaving a pure C++17 + POSIX daemon built with plain `make` and `config.mk`.
 
 ## Architecture
 
-- **100% Zero-Qt, Zero-Hamlib, Zero-Boost, Linux-only C++17 + POSIX build:** `forkedjtxd` links **only** `libasound` (ALSA) and `libfftw3f` (FFTW3) plus standard C/C++ runtime libraries. Build dependencies: `cmake`, `g++`, `gfortran`, `pkg-config`, `libasound2-dev`, `libfftw3-dev`.
-- **`forkedjtxd` (`460 KB`):** Pure C++17 + POSIX headless daemon owning `EngineConfig` (reads `~/.config/WSJT-X.ini` or plain INI), native POSIX `RigController` (Kenwood/TS-480/QDX/QMX/Elecraft serial CAT, `rigctld` TCP client at `host:4532` for any other rig, and `ioctl` DTR/RTS PTT), direct ALSA (`libasound`) capture/playback, `fftw3f` 512-bin waterfall spectrum, POSIX `shm_open`/`mmap`/`flock` shared memory to `jt9` (FT8/FT4), and `wsprd` (WSPR-2), served over an owner-only POSIX `AF_UNIX` socket (`/tmp/forkedjtxd.sock`, `poll()` + `eventfd`, 5-byte `[uint32_le len][uint8 type]` framing: `0x01` = JSON-RPC 2.0, `0x02` = binary `"FJXS"` waterfall frame).
-- **`tools/forkedjtx_ctl.py`:** Direct local UNIX-socket CLI (`status`, `config`, `freq`, `mode`, `depth`, `decodes`, `watch`, `halt`) — zero HTTP/WebSocket needed.
-- **`web/ws_bridge.py` + `web/index.html`:** Zero-dependency Python 3 stdlib `asyncio` HTTP + RFC 6455 WebSocket bridge serving the HTML5 Canvas waterfall + FT8/FT4/WSPR monitoring console on a single port (`7373`).
+- **Zero Qt, zero Hamlib, zero Boost, zero CMake, zero JSON in C++.**
+- **Runtime links (`forkedjtxd`, `390 KB`):** **only** `libasound.so.2` (ALSA) and `libfftw3f.so.3` (FFTW3) plus standard C/C++ runtime libraries.
+- **Build dependencies:** `make`, `g++` (C++17), `gfortran` (for `jt9`/`wsprd`), `libasound2-dev`, `libfftw3-dev`.
+- **Compile-time defaults:** `config.def.h` (copied to `config.h` on build), overridable at runtime via `~/.config/WSJT-X.ini` (or `-c <file>`) and CLI flags.
+- **Native POSIX `RigController`:** Built-in `termios` Kenwood/TS-480 serial CAT (QRP Labs QDX/QMX/QCX, Kenwood, Elecraft, uSDX), native `rigctld` TCP client (`host:4532`) for any other rig, direct `ioctl(TIOCMSET)` DTR/RTS PTT, and None/VOX mode.
+- **Native DSP & Decoders:** Direct ALSA capture/playback, `fftw3f` 512-bin waterfall, POSIX `shm_open`/`mmap`/`flock` shared memory to `jt9` (FT8/FT4), and `wsprd` (WSPR-2).
+- **Plain-text UNIX socket (`/tmp/forkedjtxd.sock`, `0600`):** Line-oriented commands & tab-separated events controllable directly with `socat`, `nc -U`, or `tools/forkedjtx_ctl.py`.
+- **Optional Web UI (`web/ws_bridge.py` + `web/index.html`):** Zero-dependency Python 3 stdlib `asyncio` HTTP + RFC 6455 WebSocket bridge translating plain-text UNIX lines to the offline HTML5 Canvas waterfall + FT8/FT4/WSPR console (`7373`).
 
 ## Building
 
 ```bash
-mkdir -p build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release
+# Build all 5 binaries into build/ (forkedjtxd, forkedjtx-rx, forkedjtx-rig-probe, jt9, wsprd)
 make -j1
 
-# Fast engine/daemon-only rebuild (skip Fortran jt9/wsprd):
-# cmake .. -DCMAKE_BUILD_TYPE=Release -DFORKEDJTX_BUILD_DECODERS=OFF
-```
+# Fast engine-only rebuild (no gfortran needed):
+make -j1 engine
 
-This builds all 5 binaries side-by-side in `build/`:
-`forkedjtxd`, `forkedjtx-rx`, `forkedjtx-rig-probe`, `jt9`, and `wsprd`.
+# Optional system install (default PREFIX=/usr/local in config.mk):
+sudo make install
+```
 
 ## Running
 
 ```bash
-# 1. Start the headless daemon (listens on local UNIX socket only — no open TCP ports)
-env -u DISPLAY ./build/forkedjtxd --socket /tmp/forkedjtxd.sock
+# 1. Start the headless daemon (owner-only UNIX socket — no open TCP ports)
+./build/forkedjtxd --socket /tmp/forkedjtxd.sock
 
-# 2a. Control locally via UNIX socket CLI (zero WebSocket/HTTP):
+# 2a. Control directly via socat / nc -U (zero Python):
+echo "status" | socat - UNIX-CONNECT:/tmp/forkedjtxd.sock
+echo "freq 14074000" | socat - UNIX-CONNECT:/tmp/forkedjtxd.sock
+echo "mode WSPR" | socat - UNIX-CONNECT:/tmp/forkedjtxd.sock
+printf "watch\n" | socat - UNIX-CONNECT:/tmp/forkedjtxd.sock
+
+# 2b. Or via the minimal CLI wrapper:
 python3 tools/forkedjtx_ctl.py status
 python3 tools/forkedjtx_ctl.py freq 14074000
-python3 tools/forkedjtx_ctl.py mode WSPR
 python3 tools/forkedjtx_ctl.py watch
 
-# 2b. Optional: start the Python Web UI + WebSocket bridge when you want a browser UI:
+# 2c. Optional: start the Python Web UI + WebSocket bridge when you want a browser UI:
 python3 web/ws_bridge.py --bind 127.0.0.1 --port 7373 --socket /tmp/forkedjtxd.sock
 # Then tunnel from your desktop and open http://127.0.0.1:7373/
 ssh -L 7373:127.0.0.1:7373 <user>@<host>
 ```
 
-## IPC Wire Protocol
+## Plain-Text UNIX Protocol
 
-- **UNIX socket framing:** `[uint32_le payload_len][uint8 frame_type][payload]` (`0x01` = UTF-8 JSON-RPC 2.0, `0x02` = binary `"FJXS"` waterfall frame).
-- **JSON-RPC 2.0 methods:** `ping`, `get_state`, `get_config`, `set_config`, `get_decodes`, `engine.start`, `engine.stop`, `engine.set_mode` (`FT8`|`FT4`|`WSPR`), `engine.set_depth` (`1`–`3`), `engine.set_rx_tx_freq`, `rig.set_freq`, `rig.set_ptt`, `tx.tune`, `tx.halt`, `spectrum.subscribe`.
-- **JSON-RPC 2.0 notifications:** `event.rig_state`, `event.mode_changed`, `event.rx_level`, `event.decode`, `event.decode_finished`, `event.tx_state`, `event.status`, `event.error`.
-- **Binary `"FJXS"` waterfall payload:** 16-byte little-endian header (`"FJXS"`, `uint16 version=1`, `uint16 bin_count=512`, `float32 df_hz=5.859375`, `int16 min_db_x10=0`, `int16 max_db_x10=1000`) + `uint8[512]` quantized dB bins.
+- **Commands (newline-terminated):** `ping`, `status`, `config`, `set <key> <value>`, `save`, `decodes [limit]`, `start`, `stop`, `mode <FT8|FT4|WSPR>`, `depth <1..3>`, `rxfreq <rx_hz> [tx_hz]`, `freq <hz>`, `ptt <0|1>`, `tune <0|1> [audio_hz]`, `halt`, `spectrum <0|1>`, `events <0|1>`, `watch`, `help`, `quit`.
+- **Responses:** `ok ...` or `err <message>` (plus multi-line `decode\t...` ending with `end` for `decodes`).
+- **Async events (when `events on` / `watch`):** tab-separated `event\trig\t...`, `event\trx_level\t<db>`, `event\tdecode\t...`, `event\tdecode_finished\t<n>`, `event\tmode\t...`, `event\ttx\t<0|1>`, `event\tstatus\t...`, `event\terror\t...`, and `event\tspectrum\t<df>\t<min>\t<max>\t<b64>` (when `spectrum on`).
 
 ## License & Attribution
 

@@ -3,7 +3,10 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <sstream>
 
 #include <fcntl.h>
 #include <poll.h>
@@ -12,6 +15,8 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+
+#include "config.h"
 
 namespace forkedjtx {
 
@@ -23,26 +28,48 @@ int64_t now_utc_ms()
   return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
-uint32_t read_le32(uint8_t const * p)
+std::string clean_line(std::string s)
 {
-  return static_cast<uint32_t>(p[0]) |
-         (static_cast<uint32_t>(p[1]) << 8) |
-         (static_cast<uint32_t>(p[2]) << 16) |
-         (static_cast<uint32_t>(p[3]) << 24);
+  for (char & c : s) {
+    if (c == '\t' || c == '\r' || c == '\n') c = ' ';
+  }
+  return s;
 }
 
-void write_le16(uint8_t * p, uint16_t v)
+bool parse_on_off(std::string const& s, bool def)
 {
-  p[0] = static_cast<uint8_t>(v & 0xFFu);
-  p[1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+  auto l = IniFile::to_lower(IniFile::trim(s));
+  if (l.empty()) return def;
+  if (l == "1" || l == "on" || l == "true" || l == "yes") return true;
+  if (l == "0" || l == "off" || l == "false" || l == "no") return false;
+  return def;
 }
 
-void write_le32(uint8_t * p, uint32_t v)
+std::string base64_encode(uint8_t const * data, size_t len)
 {
-  p[0] = static_cast<uint8_t>(v & 0xFFu);
-  p[1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
-  p[2] = static_cast<uint8_t>((v >> 16) & 0xFFu);
-  p[3] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+  static constexpr char kTab[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  out.reserve(((len + 2) / 3) * 4);
+  for (size_t i = 0; i < len; i += 3) {
+    uint32_t v = static_cast<uint32_t>(data[i]) << 16;
+    if (i + 1 < len) v |= static_cast<uint32_t>(data[i + 1]) << 8;
+    if (i + 2 < len) v |= static_cast<uint32_t>(data[i + 2]);
+    out.push_back(kTab[(v >> 18) & 0x3Fu]);
+    out.push_back(kTab[(v >> 12) & 0x3Fu]);
+    out.push_back((i + 1 < len) ? kTab[(v >> 6) & 0x3Fu] : '=');
+    out.push_back((i + 2 < len) ? kTab[v & 0x3Fu] : '=');
+  }
+  return out;
+}
+
+std::string join_pipe(std::vector<std::string> const& items)
+{
+  std::string out;
+  for (size_t i = 0; i < items.size(); ++i) {
+    if (i > 0) out.push_back('|');
+    out += clean_line(items[i]);
+  }
+  return out;
 }
 
 } // namespace
@@ -127,7 +154,6 @@ bool DaemonServer::listen(std::string const& socket_path)
     return false;
   }
 
-  // Owner-only permissions (0600)
   ::chmod(socket_path_.c_str(), 0600);
 
   if (::listen(fd, 16) != 0) {
@@ -166,9 +192,7 @@ void DaemonServer::run()
     std::vector<struct pollfd> pfds;
     pfds.reserve(2 + clients_.size());
     pfds.push_back({listen_fd_, POLLIN, 0});
-    if (wakeup_fd_ >= 0) {
-      pfds.push_back({wakeup_fd_, POLLIN, 0});
-    }
+    if (wakeup_fd_ >= 0) pfds.push_back({wakeup_fd_, POLLIN, 0});
     for (auto const& kv : clients_) {
       short ev = POLLIN;
       if (!kv.second.tx_buf.empty()) ev |= POLLOUT;
@@ -182,16 +206,14 @@ void DaemonServer::run()
     }
 
     size_t idx = 0;
-    if (pfds[idx].revents & POLLIN) {
-      accept_clients();
-    }
+    if (pfds[idx].revents & POLLIN) accept_clients();
     ++idx;
 
     if (wakeup_fd_ >= 0) {
       if (pfds[idx].revents & POLLIN) {
         uint64_t val = 0;
         while (::read(wakeup_fd_, &val, sizeof(val)) > 0) {}
-        drain_broadcasts();
+        drain_events();
       }
       ++idx;
     }
@@ -202,33 +224,20 @@ void DaemonServer::run()
       auto it = clients_.find(cfd);
       if (it == clients_.end()) continue;
       bool alive = true;
-      if (pfds[idx].revents & (POLLERR | POLLNVAL)) {
-        alive = false;
-      }
-      if (alive && (pfds[idx].revents & (POLLIN | POLLHUP))) {
-        alive = read_client(it->second);
-      }
-      if (alive && !it->second.tx_buf.empty() && (pfds[idx].revents & POLLOUT)) {
-        alive = flush_client(it->second);
-      }
-      if (!alive) {
-        to_drop.push_back(cfd);
-      }
+      if (pfds[idx].revents & (POLLERR | POLLNVAL)) alive = false;
+      if (alive && (pfds[idx].revents & (POLLIN | POLLHUP))) alive = read_client(it->second);
+      if (alive && !it->second.tx_buf.empty() && (pfds[idx].revents & POLLOUT)) alive = flush_client(it->second);
+      if (!alive) to_drop.push_back(cfd);
     }
 
-    // Also opportunistically flush any newly queued replies
-    drain_broadcasts();
+    drain_events();
     for (auto & kv : clients_) {
       if (!kv.second.tx_buf.empty()) {
-        if (!flush_client(kv.second)) {
-          to_drop.push_back(kv.first);
-        }
+        if (!flush_client(kv.second)) to_drop.push_back(kv.first);
       }
     }
 
-    for (int cfd : to_drop) {
-      drop_client(cfd);
-    }
+    for (int cfd : to_drop) drop_client(cfd);
   }
 }
 
@@ -259,13 +268,16 @@ void DaemonServer::drop_client(int fd)
 
 bool DaemonServer::read_client(ClientState & st)
 {
-  uint8_t tmp[4096];
+  char tmp[4096];
+  bool saw_eof = false;
   while (true) {
     ssize_t n = ::read(st.fd, tmp, sizeof(tmp));
     if (n > 0) {
-      st.rx_buf.insert(st.rx_buf.end(), tmp, tmp + n);
+      st.rx_buf.append(tmp, static_cast<size_t>(n));
+      if (st.rx_buf.size() > kMaxLineBytes * 4) return false;
     } else if (n == 0) {
-      return false; // EOF
+      saw_eof = true;
+      break;
     } else {
       if (errno == EAGAIN || errno == EWOULDBLOCK) break;
       if (errno == EINTR) continue;
@@ -273,27 +285,26 @@ bool DaemonServer::read_client(ClientState & st)
     }
   }
 
-  while (st.rx_buf.size() >= 5) {
-    uint32_t len = read_le32(st.rx_buf.data());
-    uint8_t ftype = st.rx_buf[4];
-    if (len > kMaxFrameBytes) {
-      log("Closing client: frame too large (" + std::to_string(len) + " bytes)");
+  size_t nl = 0;
+  while ((nl = st.rx_buf.find('\n')) != std::string::npos) {
+    std::string line = st.rx_buf.substr(0, nl);
+    st.rx_buf.erase(0, nl + 1);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (IniFile::trim(line).empty()) continue;
+    if (!handle_command(st, line)) {
+      flush_client(st);
       return false;
     }
-    if (st.rx_buf.size() - 5 < len) break;
+  }
 
-    std::string payload(reinterpret_cast<char const *>(st.rx_buf.data() + 5), len);
-    st.rx_buf.erase(st.rx_buf.begin(), st.rx_buf.begin() + 5 + len);
-
-    if (ftype == kFrameJson) {
-      JsonValue doc;
-      std::string err;
-      if (!JsonValue::parse(payload, doc, &err) || !doc.is_object()) {
-        send_rpc_error(st, JsonValue(nullptr), -32700, "Parse error: " + err);
-      } else {
-        handle_rpc(st, doc);
-      }
+  // Handle one-shot clients (e.g. printf "status" | nc -U) that close write half
+  if (saw_eof) {
+    if (!IniFile::trim(st.rx_buf).empty()) {
+      handle_command(st, st.rx_buf);
+      st.rx_buf.clear();
     }
+    flush_client(st);
+    return false;
   }
   return true;
 }
@@ -303,7 +314,7 @@ bool DaemonServer::flush_client(ClientState & st)
   while (!st.tx_buf.empty()) {
     ssize_t n = ::send(st.fd, st.tx_buf.data(), st.tx_buf.size(), MSG_NOSIGNAL);
     if (n > 0) {
-      st.tx_buf.erase(st.tx_buf.begin(), st.tx_buf.begin() + n);
+      st.tx_buf.erase(0, static_cast<size_t>(n));
     } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
       break;
     } else if (n < 0 && errno == EINTR) {
@@ -315,319 +326,310 @@ bool DaemonServer::flush_client(ClientState & st)
   return true;
 }
 
-void DaemonServer::queue_frame(ClientState & st, uint8_t frame_type, uint8_t const * data, size_t len)
+void DaemonServer::send_line(ClientState & st, std::string const& line, bool droppable)
 {
-  if (frame_type == kFrameSpectrum && st.tx_buf.size() > 65536) return;
-  uint8_t hdr[5];
-  write_le32(hdr, static_cast<uint32_t>(len));
-  hdr[4] = frame_type;
-  st.tx_buf.insert(st.tx_buf.end(), hdr, hdr + 5);
-  st.tx_buf.insert(st.tx_buf.end(), data, data + len);
+  if (droppable && st.tx_buf.size() > 65536) return;
+  st.tx_buf.append(line);
+  st.tx_buf.push_back('\n');
 }
 
-void DaemonServer::enqueue_broadcast(uint8_t frame_type, bool spectrum_only, std::vector<uint8_t> payload)
+void DaemonServer::enqueue_event(bool is_spectrum, std::string line)
 {
   {
     std::lock_guard<std::mutex> lk(out_mu_);
-    // Cap queue to avoid unbounded growth when no clients are draining
     if (out_queue_.size() > 512) {
-      if (spectrum_only) return;
+      if (is_spectrum) return;
       out_queue_.pop_front();
     }
-    out_queue_.push_back(OutboundBroadcast{frame_type, spectrum_only, std::move(payload)});
+    out_queue_.push_back(OutboundEvent{is_spectrum, std::move(line)});
   }
   poke_wakeup();
 }
 
-void DaemonServer::enqueue_notification(std::string const& method, JsonValue const& params)
+void DaemonServer::drain_events()
 {
-  JsonValue note = JsonValue::object();
-  note.set("jsonrpc", "2.0");
-  note.set("method", method);
-  note.set("params", params);
-  std::string s = note.dump();
-  std::vector<uint8_t> bytes(s.begin(), s.end());
-  enqueue_broadcast(kFrameJson, false, std::move(bytes));
-}
-
-void DaemonServer::drain_broadcasts()
-{
-  std::deque<OutboundBroadcast> batch;
+  std::deque<OutboundEvent> batch;
   {
     std::lock_guard<std::mutex> lk(out_mu_);
     batch.swap(out_queue_);
   }
   if (clients_.empty() || batch.empty()) return;
-  for (auto const& b : batch) {
+  for (auto const& ev : batch) {
     for (auto & kv : clients_) {
-      if (b.spectrum_only && !kv.second.spectrum_subscribed) continue;
-      queue_frame(kv.second, b.frame_type, b.payload.data(), b.payload.size());
+      if (ev.is_spectrum) {
+        if (kv.second.spectrum_subscribed) send_line(kv.second, ev.line, true);
+      } else {
+        if (kv.second.events_subscribed) send_line(kv.second, ev.line, false);
+      }
     }
   }
 }
 
-void DaemonServer::send_rpc_result(ClientState & st, JsonValue const& id, JsonValue const& result)
+bool DaemonServer::handle_command(ClientState & st, std::string const& raw)
 {
-  JsonValue resp = JsonValue::object();
-  resp.set("jsonrpc", "2.0");
-  resp.set("id", id);
-  resp.set("result", result);
-  std::string s = resp.dump();
-  queue_frame(st, kFrameJson, reinterpret_cast<uint8_t const *>(s.data()), s.size());
-}
+  std::istringstream iss(raw);
+  std::string cmd;
+  iss >> cmd;
+  cmd = IniFile::to_lower(cmd);
 
-void DaemonServer::send_rpc_error(ClientState & st, JsonValue const& id, int code, std::string const& message)
-{
-  JsonValue err = JsonValue::object();
-  err.set("code", code);
-  err.set("message", message);
-  JsonValue resp = JsonValue::object();
-  resp.set("jsonrpc", "2.0");
-  resp.set("id", id);
-  resp.set("error", err);
-  std::string s = resp.dump();
-  queue_frame(st, kFrameJson, reinterpret_cast<uint8_t const *>(s.data()), s.size());
-}
-
-void DaemonServer::handle_rpc(ClientState & st, JsonValue const& req)
-{
-  JsonValue id = req.value("id");
-  std::string method = req.value("method").as_string();
-  JsonValue params = req.value("params").is_object() ? req.value("params") : JsonValue::object();
-
-  if (method.empty()) {
-    send_rpc_error(st, id, -32600, "Missing 'method'");
-    return;
-  }
   if (!engine_) {
-    send_rpc_error(st, id, -32603, "Engine unavailable");
-    return;
+    send_line(st, "err engine unavailable");
+    return true;
   }
 
-  if (method == "ping") {
-    JsonValue res = JsonValue::object();
-    res.set("pong", true);
-    res.set("utc_ms", now_utc_ms());
-    send_rpc_result(st, id, res);
-    return;
+  if (cmd == "quit" || cmd == "exit") {
+    send_line(st, "ok bye");
+    return false;
   }
 
-  if (method == "get_state") {
-    JsonValue s = engine_->status_json();
-    s.set("clients", static_cast<int64_t>(clients_.size()));
-    s.set("daemon", "forkedjtxd");
-    s.set("version", "0.6.0");
-    s.set("transport", "unix");
-    s.set("spectrum_subscribed", st.spectrum_subscribed);
-    send_rpc_result(st, id, s);
-    return;
+  if (cmd == "help") {
+    send_line(st, "ok commands: ping status config set save decodes start stop mode depth rxfreq freq ptt tune halt spectrum events watch quit");
+    return true;
   }
 
-  if (method == "get_config") {
-    JsonValue cfg = engine_->config() ? engine_->config()->to_json() : JsonValue::object();
-    JsonValue ins = JsonValue::array();
-    JsonValue outs = JsonValue::array();
-    for (auto const& d : engine_->cached_audio_inputs()) ins.push_back(d);
-    for (auto const& d : engine_->cached_audio_outputs()) outs.push_back(d);
-    cfg.set("audio_inputs", ins);
-    cfg.set("audio_outputs", outs);
-    send_rpc_result(st, id, cfg);
-    return;
+  if (cmd == "ping") {
+    send_line(st, "ok pong " + std::to_string(now_utc_ms()));
+    return true;
   }
 
-  if (method == "set_config") {
+  if (cmd == "status") {
+    EngineStatus s = engine_->status();
+    char buf[384];
+    std::snprintf(buf, sizeof(buf),
+                  "ok running=%d mode=%s depth=%d tr_period=%.1f dial=%llu rx=%d tx=%d "
+                  "rx_db=%.1f tx_active=%d rig_online=%d ptt=%d decodes=%zu clients=%zu "
+                  "spectrum=%d events=%d version=%s",
+                  s.running ? 1 : 0, s.mode.c_str(), s.decode_depth, s.tr_period,
+                  static_cast<unsigned long long>(s.dial_freq_hz), s.rx_freq_hz, s.tx_freq_hz,
+                  s.rx_level_db, s.transmitting ? 1 : 0, s.rig_online ? 1 : 0, s.ptt ? 1 : 0,
+                  s.recent_decodes_count, clients_.size(),
+                  st.spectrum_subscribed ? 1 : 0, st.events_subscribed ? 1 : 0, FORKEDJTX_VERSION);
+    send_line(st, buf);
+    return true;
+  }
+
+  if (cmd == "config") {
+    std::string line = "ok";
+    if (engine_->config()) {
+      line += "\t" + engine_->config()->to_kv_line('\t');
+    }
+    line += "\taudio_inputs=" + join_pipe(engine_->cached_audio_inputs());
+    line += "\taudio_outputs=" + join_pipe(engine_->cached_audio_outputs());
+    send_line(st, line);
+    return true;
+  }
+
+  if (cmd == "set") {
     if (!engine_->config()) {
-      send_rpc_error(st, id, -32603, "Config unavailable");
-      return;
+      send_line(st, "err config unavailable");
+      return true;
     }
-    std::string err;
-    if (!engine_->config()->apply_json(params, &err)) {
-      send_rpc_error(st, id, -32602, err.empty() ? "Invalid config patch" : err);
-      return;
+    std::string key, val;
+    iss >> key;
+    std::getline(iss, val);
+    val = IniFile::trim(val);
+    if (key.empty() || !engine_->config()->set_key_value(key, val)) {
+      send_line(st, "err unknown config key: " + key);
+      return true;
     }
-    if (params.value("save").as_bool(false)) {
-      engine_->config()->save();
-    }
-    send_rpc_result(st, id, engine_->config()->to_json());
-    return;
+    send_line(st, "ok " + key + "=" + clean_line(val));
+    return true;
   }
 
-  if (method == "get_decodes") {
-    int limit = params.value("limit").as_int(100);
-    JsonValue res = JsonValue::object();
-    res.set("decodes", engine_->recent_decodes_json(limit));
-    send_rpc_result(st, id, res);
-    return;
+  if (cmd == "save") {
+    if (!engine_->config()) {
+      send_line(st, "err config unavailable");
+      return true;
+    }
+    engine_->config()->save();
+    send_line(st, "ok saved");
+    return true;
   }
 
-  if (method == "engine.start") {
+  if (cmd == "decodes") {
+    int limit = 100;
+    iss >> limit;
+    auto list = engine_->recent_decodes(limit);
+    send_line(st, "ok count=" + std::to_string(list.size()));
+    for (auto const& m : list) {
+      send_line(st, "decode\t" + m.to_tsv());
+    }
+    send_line(st, "end");
+    return true;
+  }
+
+  if (cmd == "start") {
     bool ok = engine_->start();
-    JsonValue res = JsonValue::object();
-    res.set("running", ok);
-    send_rpc_result(st, id, res);
-    return;
+    send_line(st, std::string("ok running=") + (ok ? "1" : "0"));
+    return true;
   }
 
-  if (method == "engine.stop") {
+  if (cmd == "stop") {
     engine_->stop();
-    JsonValue res = JsonValue::object();
-    res.set("running", false);
-    send_rpc_result(st, id, res);
-    return;
+    send_line(st, "ok running=0");
+    return true;
   }
 
-  if (method == "engine.set_mode") {
-    std::string mode = params.value("mode").as_string();
-    if (mode.empty()) {
-      send_rpc_error(st, id, -32602, "Missing 'mode'");
-      return;
+  if (cmd == "mode") {
+    std::string m;
+    iss >> m;
+    if (m.empty()) {
+      send_line(st, "err missing mode (FT8|FT4|WSPR)");
+      return true;
     }
-    engine_->set_mode_name(mode);
-    JsonValue res = JsonValue::object();
-    res.set("mode", engine_->mode_name());
-    res.set("tr_period", engine_->tr_period());
-    send_rpc_result(st, id, res);
-    enqueue_notification("event.mode_changed", res);
-    return;
+    engine_->set_mode_name(m);
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "ok mode=%s tr_period=%.1f",
+                  engine_->mode_name().c_str(), engine_->tr_period());
+    send_line(st, buf);
+    char ev[96];
+    std::snprintf(ev, sizeof(ev), "event\tmode\t%s\t%.1f",
+                  engine_->mode_name().c_str(), engine_->tr_period());
+    enqueue_event(false, ev);
+    return true;
   }
 
-  if (method == "engine.set_depth") {
-    int depth = params.value("depth").as_int(3);
-    engine_->set_decode_depth(depth);
-    JsonValue res = JsonValue::object();
-    res.set("decode_depth", engine_->decode_depth());
-    send_rpc_result(st, id, res);
-    return;
-  }
-
-  if (method == "engine.set_rx_tx_freq") {
-    int rx_hz = params.value("rx_hz").as_int(1500);
-    int tx_hz = params.value("tx_hz").as_int(rx_hz);
-    engine_->set_rx_tx_freq(rx_hz, tx_hz);
-    JsonValue res = JsonValue::object();
-    res.set("rx_freq_hz", rx_hz);
-    res.set("tx_freq_hz", tx_hz);
-    send_rpc_result(st, id, res);
-    return;
-  }
-
-  if (method == "rig.set_freq") {
-    int64_t hz = params.value("freq_hz").as_int64(0);
-    if (hz <= 0) {
-      send_rpc_error(st, id, -32602, "Invalid 'freq_hz'");
-      return;
+  if (cmd == "depth") {
+    int d = 3;
+    if (!(iss >> d)) {
+      send_line(st, "err missing depth (1..3)");
+      return true;
     }
-    engine_->set_dial_frequency(static_cast<Frequency>(hz));
-    JsonValue res = JsonValue::object();
-    res.set("freq_hz", hz);
-    send_rpc_result(st, id, res);
-    return;
+    engine_->set_decode_depth(d);
+    send_line(st, "ok depth=" + std::to_string(engine_->decode_depth()));
+    return true;
   }
 
-  if (method == "rig.set_ptt") {
-    bool on = params.value("ptt").as_bool(false);
+  if (cmd == "rxfreq") {
+    int rx = FORKEDJTX_DEFAULT_RX_HZ;
+    if (!(iss >> rx)) {
+      send_line(st, "err missing rx_hz");
+      return true;
+    }
+    int tx = rx;
+    iss >> tx;
+    engine_->set_rx_tx_freq(rx, tx);
+    send_line(st, "ok rx=" + std::to_string(rx) + " tx=" + std::to_string(tx));
+    return true;
+  }
+
+  if (cmd == "freq") {
+    uint64_t hz = 0;
+    if (!(iss >> hz) || hz == 0) {
+      send_line(st, "err invalid freq_hz");
+      return true;
+    }
+    engine_->set_dial_frequency(hz);
+    send_line(st, "ok freq=" + std::to_string(hz));
+    return true;
+  }
+
+  if (cmd == "ptt") {
+    std::string arg;
+    iss >> arg;
+    bool on = parse_on_off(arg, false);
     engine_->set_ptt(on);
-    JsonValue res = JsonValue::object();
-    res.set("ptt", on);
-    send_rpc_result(st, id, res);
-    return;
+    send_line(st, std::string("ok ptt=") + (on ? "1" : "0"));
+    return true;
   }
 
-  if (method == "tx.tune") {
-    bool enable = params.value("enable").as_bool(false);
-    double audio_hz = params.value("audio_hz").as_double(1500.0);
-    if (enable) engine_->start_tune(audio_hz);
+  if (cmd == "tune") {
+    std::string arg;
+    iss >> arg;
+    bool on = parse_on_off(arg, false);
+    double audio_hz = 1500.0;
+    iss >> audio_hz;
+    if (on) engine_->start_tune(audio_hz);
     else engine_->stop_tune();
-    JsonValue res = JsonValue::object();
-    res.set("transmitting", engine_->is_transmitting());
-    send_rpc_result(st, id, res);
-    return;
+    send_line(st, std::string("ok tx_active=") + (engine_->is_transmitting() ? "1" : "0"));
+    return true;
   }
 
-  if (method == "tx.halt") {
+  if (cmd == "halt") {
     engine_->stop_tune();
     engine_->set_ptt(false);
-    JsonValue res = JsonValue::object();
-    res.set("transmitting", engine_->is_transmitting());
-    send_rpc_result(st, id, res);
-    return;
+    send_line(st, std::string("ok tx_active=") + (engine_->is_transmitting() ? "1" : "0"));
+    return true;
   }
 
-  if (method == "spectrum.subscribe") {
-    bool enable = params.value("enable").as_bool(true);
-    st.spectrum_subscribed = enable;
-    JsonValue res = JsonValue::object();
-    res.set("subscribed", enable);
-    send_rpc_result(st, id, res);
-    return;
+  if (cmd == "spectrum") {
+    std::string arg;
+    iss >> arg;
+    st.spectrum_subscribed = parse_on_off(arg, true);
+    send_line(st, std::string("ok spectrum=") + (st.spectrum_subscribed ? "1" : "0"));
+    return true;
   }
 
-  send_rpc_error(st, id, -32601, "Unknown method: " + method);
+  if (cmd == "events") {
+    std::string arg;
+    iss >> arg;
+    st.events_subscribed = parse_on_off(arg, true);
+    send_line(st, std::string("ok events=") + (st.events_subscribed ? "1" : "0"));
+    return true;
+  }
+
+  if (cmd == "watch") {
+    st.events_subscribed = true;
+    send_line(st, "ok watching");
+    return true;
+  }
+
+  send_line(st, "err unknown command: " + clean_line(cmd));
+  return true;
 }
 
 void DaemonServer::on_rig_state(RigState const& state)
 {
-  JsonValue p = JsonValue::object();
-  p.set("online", state.online);
-  p.set("freq_hz", static_cast<int64_t>(state.frequency));
-  p.set("ptt", state.ptt);
-  enqueue_notification("event.rig_state", p);
+  char buf[128];
+  std::snprintf(buf, sizeof(buf), "event\trig\tonline=%d\tfreq=%llu\tptt=%d",
+                state.online ? 1 : 0,
+                static_cast<unsigned long long>(state.frequency),
+                state.ptt ? 1 : 0);
+  enqueue_event(false, buf);
 }
 
 void DaemonServer::on_rx_level(double db)
 {
-  JsonValue p = JsonValue::object();
-  p.set("db", std::round(db * 10.0) / 10.0);
-  enqueue_notification("event.rx_level", p);
+  char buf[64];
+  std::snprintf(buf, sizeof(buf), "event\trx_level\t%.1f", std::round(db * 10.0) / 10.0);
+  enqueue_event(false, buf);
 }
 
 void DaemonServer::on_spectrum_frame(std::vector<uint8_t> const& bins_u8, float df_hz, float min_db, float max_db)
 {
-  std::vector<uint8_t> frame(16 + bins_u8.size());
-  std::memcpy(frame.data() + 0, "FJXS", 4);
-  write_le16(frame.data() + 4, 1u);
-  write_le16(frame.data() + 6, static_cast<uint16_t>(bins_u8.size()));
-  std::memcpy(frame.data() + 8, &df_hz, 4);
-  write_le16(frame.data() + 12, static_cast<uint16_t>(static_cast<int16_t>(std::lround(min_db * 10.0f))));
-  write_le16(frame.data() + 14, static_cast<uint16_t>(static_cast<int16_t>(std::lround(max_db * 10.0f))));
-  std::memcpy(frame.data() + 16, bins_u8.data(), bins_u8.size());
-  enqueue_broadcast(kFrameSpectrum, true, std::move(frame));
+  char hdr[96];
+  std::snprintf(hdr, sizeof(hdr), "event\tspectrum\t%.6f\t%.1f\t%.1f\t", df_hz, min_db, max_db);
+  std::string line(hdr);
+  line += base64_encode(bins_u8.data(), bins_u8.size());
+  enqueue_event(true, std::move(line));
 }
 
 void DaemonServer::on_decode(DecodedMessage const& msg)
 {
   log("[decode] " + msg.raw);
-  enqueue_notification("event.decode", msg.to_json());
+  enqueue_event(false, "event\tdecode\t" + msg.to_tsv());
 }
 
 void DaemonServer::on_decode_finished(int total_in_period)
 {
-  JsonValue p = JsonValue::object();
-  p.set("total_in_period", total_in_period);
-  enqueue_notification("event.decode_finished", p);
+  enqueue_event(false, "event\tdecode_finished\t" + std::to_string(total_in_period));
 }
 
 void DaemonServer::on_tx_state(bool transmitting)
 {
-  JsonValue p = JsonValue::object();
-  p.set("transmitting", transmitting);
-  enqueue_notification("event.tx_state", p);
+  enqueue_event(false, std::string("event\ttx\t") + (transmitting ? "1" : "0"));
 }
 
 void DaemonServer::on_status(std::string const& msg)
 {
   log("[engine] " + msg);
-  JsonValue p = JsonValue::object();
-  p.set("message", msg);
-  enqueue_notification("event.status", p);
+  enqueue_event(false, "event\tstatus\t" + clean_line(msg));
 }
 
 void DaemonServer::on_error(std::string const& err)
 {
   log("[error] " + err);
-  JsonValue p = JsonValue::object();
-  p.set("message", err);
-  enqueue_notification("event.error", p);
+  enqueue_event(false, "event\terror\t" + clean_line(err));
 }
 
 } // namespace forkedjtx

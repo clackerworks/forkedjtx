@@ -11,8 +11,8 @@
 #include <vector>
 
 #include "commons.h"
+#include "config.h"
 #include "Engine/EngineConfig.hpp"
-#include "Engine/Json.hpp"
 #include "Engine/PosixShm.hpp"
 #include "Engine/RigController.hpp"
 #include "Engine/ToneGenerator.hpp"
@@ -43,17 +43,32 @@ struct DecodedMessage
   std::string grid;
   int power_dbm {-1};
 
-  JsonValue to_json() const;
+  // Tab-separated plain-text serialization
+  std::string to_tsv() const;
 };
 
-// Pure C++17 + POSIX headless digital-mode engine (zero Qt).
-// Owns EngineConfig, RigController, ALSA SoundInput/Detector, SoundOutput/ToneGenerator,
-// FFT spectrum calculation, PosixShm (dec_data_t), jt9 (FT8/FT4), and wsprd (WSPR).
+struct EngineStatus
+{
+  bool running {false};
+  std::string mode;
+  int decode_depth {3};
+  double tr_period {15.0};
+  Frequency dial_freq_hz {0};
+  int rx_freq_hz {FORKEDJTX_DEFAULT_RX_HZ};
+  int tx_freq_hz {FORKEDJTX_DEFAULT_TX_HZ};
+  double rx_level_db {0.0};
+  bool transmitting {false};
+  bool rig_online {false};
+  bool ptt {false};
+  size_t recent_decodes_count {0};
+};
+
+// Pure C++17 + POSIX headless digital-mode engine (zero Qt, zero Hamlib, zero JSON).
 class ForkedJTXEngine final
 {
 public:
   static constexpr int kSpectrumFftSize = 2048;
-  static constexpr int kSpectrumBins = 512; // 0 .. 3000 Hz at 12000/2048 = 5.859375 Hz/bin
+  static constexpr int kSpectrumBins = 512;
 
   explicit ForkedJTXEngine(EngineConfig * config);
   ~ForkedJTXEngine();
@@ -64,8 +79,8 @@ public:
   void set_jt9_path(std::string const& path) { jt9_path_ = path; }
   void set_wsprd_path(std::string const& path) { wsprd_path_ = path; }
   void set_data_dir(std::string const& dir) { data_dir_ = dir; }
-  void set_mode_name(std::string const& mode); // "FT8", "FT4", or "WSPR"
-  void set_decode_depth(int depth);            // 1=Fast, 2=Normal, 3=Deep
+  void set_mode_name(std::string const& mode);
+  void set_decode_depth(int depth);
   void set_rx_tx_freq(int rx_hz, int tx_hz);
   void set_decode_band_limits(int low_hz, int high_hz);
   void set_use_rig(bool enable) { use_rig_ = enable; }
@@ -83,8 +98,8 @@ public:
   std::vector<std::string> cached_audio_inputs() const;
   std::vector<std::string> cached_audio_outputs() const;
 
-  JsonValue status_json() const;
-  JsonValue recent_decodes_json(int limit = 100) const;
+  EngineStatus status() const;
+  std::vector<DecodedMessage> recent_decodes(int limit = 100) const;
 
   bool start();
   void stop();
@@ -94,7 +109,6 @@ public:
   void start_tune(double audio_hz = 1500.0);
   void stop_tune();
 
-  // Event callbacks (may be invoked from engine/audio/rig/decoder threads)
   void set_started_callback(std::function<void()> cb) { std::lock_guard<std::mutex> lk(cb_mu_); on_started_ = std::move(cb); }
   void set_stopped_callback(std::function<void()> cb) { std::lock_guard<std::mutex> lk(cb_mu_); on_stopped_ = std::move(cb); }
   void set_rig_state_callback(std::function<void(RigState const&)> cb) { std::lock_guard<std::mutex> lk(cb_mu_); on_rig_state_ = std::move(cb); }
@@ -170,13 +184,13 @@ private:
   std::string data_dir_;
 
   mutable std::mutex state_mu_;
-  std::string mode_name_ {"FT8"};
+  std::string mode_name_ {FORKEDJTX_DEFAULT_MODE};
   std::atomic<double> tr_period_ {15.0};
-  std::atomic<int> decode_depth_ {3};
-  std::atomic<int> rx_freq_hz_ {1500};
-  std::atomic<int> tx_freq_hz_ {1500};
-  int nfa_ {200};
-  int nfb_ {3000};
+  std::atomic<int> decode_depth_ {FORKEDJTX_DEFAULT_DEPTH};
+  std::atomic<int> rx_freq_hz_ {FORKEDJTX_DEFAULT_RX_HZ};
+  std::atomic<int> tx_freq_hz_ {FORKEDJTX_DEFAULT_TX_HZ};
+  int nfa_ {FORKEDJTX_DEFAULT_NFA};
+  int nfb_ {FORKEDJTX_DEFAULT_NFB};
   int samples_per_fft_ {3456};
   std::atomic<Frequency> dial_freq_hz_ {0};
   RigState last_rig_state_;
@@ -189,7 +203,6 @@ private:
   std::atomic<double> last_rx_db_ {0.0};
   std::atomic<int> last_ihsym_ {0};
 
-  // Decode / jt9 synchronization
   std::mutex decode_mu_;
   bool decoder_busy_ {false};
   int active_period_utc_ {-1};
@@ -201,7 +214,6 @@ private:
   double pending_rx_db_ {0.0};
   std::vector<short int> pending_d2_;
 
-  // WSPR decode state
   std::mutex wspr_mu_;
   bool wspr_running_ {false};
   int64_t last_wspr_slot_ {-1};
@@ -209,18 +221,15 @@ private:
   Frequency wspr_decode_dial_hz_ {0};
   int wspr_decodes_in_cycle_ {0};
 
-  // Recent decode ring buffer
   static constexpr size_t kMaxRecentDecodes = 200;
   mutable std::mutex recent_mu_;
   std::vector<DecodedMessage> recent_decodes_;
 
-  // FFTW spectrum resources (used on capture thread only)
   float * fft_in_ {nullptr};
   float (*fft_out_)[2] {nullptr};
   fftwf_plan_s * fft_plan_ {nullptr};
   std::vector<float> hann_win_;
 
-  // Callbacks
   mutable std::mutex cb_mu_;
   std::function<void()> on_started_;
   std::function<void()> on_stopped_;
@@ -236,4 +245,4 @@ private:
 
 } // namespace forkedjtx
 
-#endif // FORKEDJTX_ENGINE_HPP_
+#endif

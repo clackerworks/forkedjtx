@@ -1,10 +1,9 @@
 #include "Detector.hpp"
 
 #include <algorithm>
-#include <cassert>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
+#include <cstring>
 
 #include "commons.h"
 
@@ -22,37 +21,23 @@ int64_t now_utc_ms()
 }
 } // namespace
 
-Detector::Detector(unsigned frameRate, double periodLengthInSeconds, unsigned downSampleFactor)
-  : m_frameRate(frameRate)
-  , m_period(periodLengthInSeconds)
+Detector::Detector(unsigned /*frameRate*/, double periodLengthInSeconds, unsigned downSampleFactor)
+  : m_period(periodLengthInSeconds)
   , m_downSampleFactor(downSampleFactor)
   , m_samplesPerFFT(static_cast<int32_t>(max_buffer_size))
-  , m_buffer((downSampleFactor > 1) ? new short[max_buffer_size * downSampleFactor] : nullptr)
-  , m_bufferPos(0)
+  , m_buffer((downSampleFactor > 1) ? new int16_t[max_buffer_size * downSampleFactor] : nullptr)
 {
-  (void)m_frameRate;
-  clear();
+  reset();
 }
 
-void Detector::setBlockSize(unsigned n)
-{
-  m_samplesPerFFT = static_cast<int32_t>(n);
-}
-
-bool Detector::reset()
-{
-  clear();
-  return isOpen();
-}
-
-void Detector::clear()
+void Detector::reset()
 {
   dec_data.params.kin = 0;
   m_bufferPos = 0;
   m_mstr0 = 999999u;
 }
 
-int64_t Detector::writeData(char const * data, int64_t maxSize)
+void Detector::process_samples(int16_t const * samples, size_t count)
 {
   int64_t ms0 = now_utc_ms() % 86400000LL;
   int period_ms = std::max(1, static_cast<int>(std::lround(1000.0 * m_period)));
@@ -63,46 +48,39 @@ int64_t Detector::writeData(char const * data, int64_t maxSize)
   }
   m_mstr0 = mstr;
 
-  size_t const bpf = bytesPerFrame();
-  assert(bpf > 0 && (maxSize % static_cast<int64_t>(bpf)) == 0);
-
   size_t const total_d2 = sizeof(dec_data.d2) / sizeof(dec_data.d2[0]);
   size_t const kin_cur = dec_data.params.kin >= 0 ? static_cast<size_t>(dec_data.params.kin) : 0u;
   size_t const framesAcceptable = (kin_cur < total_d2 ? (total_d2 - kin_cur) : 0u) * m_downSampleFactor;
-  size_t const framesIn = static_cast<size_t>(maxSize) / bpf;
-  size_t const framesAccepted = std::min(framesIn, framesAcceptable);
+  size_t const framesAccepted = std::min(count, framesAcceptable);
 
-  for (unsigned remaining = static_cast<unsigned>(framesAccepted); remaining; ) {
+  for (size_t offset = 0; offset < framesAccepted; ) {
+    size_t const remaining = framesAccepted - offset;
     size_t const block_in = static_cast<size_t>(m_samplesPerFFT) * m_downSampleFactor;
-    size_t const numFramesProcessed = std::min(block_in - m_bufferPos, static_cast<size_t>(remaining));
+    size_t const n = std::min(block_in - m_bufferPos, remaining);
 
     if (m_downSampleFactor > 1) {
-      store(&data[(framesAccepted - remaining) * bpf], numFramesProcessed, &m_buffer[m_bufferPos]);
-      m_bufferPos += static_cast<unsigned>(numFramesProcessed);
+      std::memcpy(&m_buffer[m_bufferPos], samples + offset, n * sizeof(int16_t));
+      m_bufferPos += static_cast<unsigned>(n);
 
       if (m_bufferPos == block_in) {
-        int32_t framesToProcess = static_cast<int32_t>(block_in);
-        int32_t framesAfterDownSample = m_samplesPerFFT;
-        if (dec_data.params.kin >= 0 &&
-            dec_data.params.kin < (NTMAX * 12000 - framesAfterDownSample)) {
-          fil4_(&m_buffer[0], &framesToProcess, &dec_data.d2[dec_data.params.kin],
-                &framesAfterDownSample);
-          dec_data.params.kin += framesAfterDownSample;
+        int32_t in_n = static_cast<int32_t>(block_in);
+        int32_t out_n = m_samplesPerFFT;
+        if (dec_data.params.kin >= 0 && dec_data.params.kin < (NTMAX * 12000 - out_n)) {
+          fil4_(&m_buffer[0], &in_n, &dec_data.d2[dec_data.params.kin], &out_n);
+          dec_data.params.kin += out_n;
         }
         if (on_frames_written_) on_frames_written_(dec_data.params.kin);
         m_bufferPos = 0;
       }
     } else {
-      store(&data[(framesAccepted - remaining) * bpf], numFramesProcessed, &dec_data.d2[dec_data.params.kin]);
-      m_bufferPos += static_cast<unsigned>(numFramesProcessed);
-      dec_data.params.kin += static_cast<int>(numFramesProcessed);
+      std::memcpy(&dec_data.d2[dec_data.params.kin], samples + offset, n * sizeof(int16_t));
+      m_bufferPos += static_cast<unsigned>(n);
+      dec_data.params.kin += static_cast<int>(n);
       if (m_bufferPos == static_cast<unsigned>(m_samplesPerFFT)) {
         if (on_frames_written_) on_frames_written_(dec_data.params.kin);
         m_bufferPos = 0;
       }
     }
-    remaining -= static_cast<unsigned>(numFramesProcessed);
+    offset += n;
   }
-
-  return maxSize;
 }

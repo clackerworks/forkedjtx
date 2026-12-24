@@ -5,10 +5,10 @@
 #include <iostream>
 #include <string>
 
+#include "config.h"
 #include "Engine/DaemonServer.hpp"
 #include "Engine/EngineConfig.hpp"
 #include "Engine/ForkedJTXEngine.hpp"
-
 
 namespace {
 
@@ -16,9 +16,7 @@ forkedjtx::DaemonServer * g_daemon = nullptr;
 
 void handle_signal(int)
 {
-  if (g_daemon) {
-    g_daemon->request_stop();
-  }
+  if (g_daemon) g_daemon->request_stop();
 }
 
 void print_usage(char const * prog)
@@ -26,13 +24,13 @@ void print_usage(char const * prog)
   std::cout
       << "Usage: " << prog << " [options]\n"
       << "  -c, --config <path>   Path to INI settings file (default: ~/.config/WSJT-X.ini)\n"
-      << "      --socket <path>   UNIX domain socket path (default: /tmp/forkedjtxd.sock)\n"
-      << "  -m, --mode <mode>     Initial mode: FT8, FT4, or WSPR (default: FT8)\n"
-      << "  -d, --depth <1..3>    Decode depth 1=Fast 2=Normal 3=Deep (default: 3)\n"
+      << "      --socket <path>   UNIX domain socket path (default: " FORKEDJTX_DEFAULT_SOCKET ")\n"
+      << "  -m, --mode <mode>     Initial mode: FT8, FT4, or WSPR (default: " FORKEDJTX_DEFAULT_MODE ")\n"
+      << "  -d, --depth <1..3>    Decode depth 1=Fast 2=Normal 3=Deep (default: " << FORKEDJTX_DEFAULT_DEPTH << ")\n"
       << "  -f, --freq <hz>       Tune rig to frequency in Hz on startup\n"
       << "      --jt9 <path>      Explicit path to jt9 decoder binary\n"
       << "      --wsprd <path>    Explicit path to wsprd decoder binary\n"
-      << "      --no-rig          Disable Hamlib CAT rig control\n"
+      << "      --no-rig          Disable CAT rig control\n"
       << "  -v, --version         Print version and exit\n"
       << "  -h, --help            Show this help message\n";
 }
@@ -42,9 +40,9 @@ void print_usage(char const * prog)
 int main(int argc, char *argv[])
 {
   std::string cfg_path = forkedjtx::EngineConfig::default_ini_path();
-  std::string socket_path = "/tmp/forkedjtxd.sock";
-  std::string mode = "FT8";
-  int depth = 3;
+  std::string socket_path = FORKEDJTX_DEFAULT_SOCKET;
+  std::string mode = FORKEDJTX_DEFAULT_MODE;
+  int depth = FORKEDJTX_DEFAULT_DEPTH;
   uint64_t startup_freq = 0;
   std::string jt9_path;
   std::string wsprd_path;
@@ -76,14 +74,10 @@ int main(int argc, char *argv[])
     case 1003: wsprd_path = optarg; break;
     case 1004: no_rig = true; break;
     case 'v':
-      std::cout << "forkedjtxd 0.6.0 (zero-Qt Linux headless daemon)\n";
+      std::cout << "forkedjtxd " FORKEDJTX_VERSION " (zero-Qt, zero-Hamlib POSIX daemon)\n";
       return 0;
-    case 'h':
-      print_usage(argv[0]);
-      return 0;
-    default:
-      print_usage(argv[0]);
-      return 1;
+    case 'h': print_usage(argv[0]); return 0;
+    default:  print_usage(argv[0]); return 1;
     }
   }
 
@@ -101,21 +95,15 @@ int main(int argc, char *argv[])
 
   forkedjtx::DaemonServer daemon(&engine);
   daemon.set_log_callback([](std::string const& msg) {
-    if (msg.rfind("[", 0) == 0) {
-      std::cout << msg << std::endl;
-    } else {
-      std::cout << "[daemon] " << msg << std::endl;
-    }
+    if (msg.rfind("[", 0) == 0) std::cout << msg << std::endl;
+    else std::cout << "[daemon] " << msg << std::endl;
   });
 
-  // Start engine before binding socket so clients connecting immediately see a ready daemon
   if (!engine.start()) {
     std::cerr << "Failed to start ForkedJTXEngine." << std::endl;
     return 1;
   }
-  if (startup_freq > 0) {
-    engine.set_dial_frequency(startup_freq);
-  }
+  if (startup_freq > 0) engine.set_dial_frequency(startup_freq);
   if (!daemon.listen(socket_path)) {
     engine.stop();
     return 1;

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <sstream>
 
 namespace forkedjtx {
 
@@ -146,6 +147,20 @@ std::vector<std::string> enumerate_alsa_pcm(bool capture)
   return out;
 }
 
+std::string sanitize_field(std::string s)
+{
+  for (char & c : s) {
+    if (c == '\t' || c == '\r' || c == '\n') c = ' ';
+  }
+  return s;
+}
+
+bool parse_bool_str(std::string const& raw)
+{
+  auto s = IniFile::to_lower(IniFile::trim(raw));
+  return s == "1" || s == "true" || s == "yes" || s == "on";
+}
+
 } // namespace
 
 std::string EngineConfig::default_ini_path()
@@ -172,7 +187,7 @@ void EngineConfig::load()
   rig_params_.serial_port = ini_.get_string(kSec, "CATSerialPort");
   rig_params_.network_port = ini_.get_string(kSec, "CATNetworkPort");
   rig_params_.usb_port = ini_.get_string(kSec, "CATUSBPort");
-  rig_params_.baud = ini_.get_int(kSec, "CATSerialRate", 4800);
+  rig_params_.baud = ini_.get_int(kSec, "CATSerialRate", FORKEDJTX_DEFAULT_BAUD);
   rig_params_.data_bits = parse_data_bits(ini_.get_string(kSec, "CATDataBits"));
   rig_params_.stop_bits = parse_stop_bits(ini_.get_string(kSec, "CATStopBits"));
   rig_params_.handshake = parse_handshake(ini_.get_string(kSec, "CATHandshake"));
@@ -184,13 +199,13 @@ void EngineConfig::load()
   rig_params_.ptt_port = ini_.get_string(kSec, "PTTport");
   rig_params_.audio_source = parse_audio_source(ini_.get_string(kSec, "TXAudioSource"));
   rig_params_.split_mode = parse_split_mode(ini_.get_string(kSec, "SplitMode"));
-  rig_params_.poll_interval = ini_.get_int(kSec, "Polling", 1);
+  rig_params_.poll_interval = ini_.get_int(kSec, "Polling", FORKEDJTX_DEFAULT_POLL);
   data_mode_ = parse_data_mode(ini_.get_string(kSec, "DataMode"));
 
-  sound_in_name_ = ini_.get_string(kSec, "SoundInName", "default");
-  sound_out_name_ = ini_.get_string(kSec, "SoundOutName", "default");
-  audio_in_channel_ = AudioDevice::fromString(ini_.get_string(kSec, "AudioInputChannel", "Mono"));
-  audio_out_channel_ = AudioDevice::fromString(ini_.get_string(kSec, "AudioOutputChannel", "Mono"));
+  sound_in_name_ = ini_.get_string(kSec, "SoundInName", FORKEDJTX_DEFAULT_IN_DEV);
+  sound_out_name_ = ini_.get_string(kSec, "SoundOutName", FORKEDJTX_DEFAULT_OUT_DEV);
+  audio_in_channel_ = audio_channel_from_string(ini_.get_string(kSec, "AudioInputChannel", "Mono"));
+  audio_out_channel_ = audio_channel_from_string(ini_.get_string(kSec, "AudioOutputChannel", "Mono"));
 
   rx_bandwidth_ = ini_.get_int(kSec, "RxBandwidth", 2500);
   tx_delay_ = ini_.get_double(kSec, "TxDelay", 0.2);
@@ -225,8 +240,8 @@ void EngineConfig::save() const
   ini_.set_int(kSec, "Polling", rig_params_.poll_interval);
   ini_.set_string(kSec, "SoundInName", sound_in_name_);
   ini_.set_string(kSec, "SoundOutName", sound_out_name_);
-  ini_.set_string(kSec, "AudioInputChannel", AudioDevice::toString(audio_in_channel_));
-  ini_.set_string(kSec, "AudioOutputChannel", AudioDevice::toString(audio_out_channel_));
+  ini_.set_string(kSec, "AudioInputChannel", audio_channel_to_string(audio_in_channel_));
+  ini_.set_string(kSec, "AudioOutputChannel", audio_channel_to_string(audio_out_channel_));
   ini_.set_int(kSec, "RxBandwidth", rx_bandwidth_);
   ini_.set_double(kSec, "TxDelay", tx_delay_);
   ini_.set_bool(kSec, "PSKReporter", psk_reporter_);
@@ -262,7 +277,7 @@ void EngineConfig::set_audio_input_name(std::string const& name)
   if (name != sound_in_name_) { sound_in_name_ = name; if (on_config_changed_) on_config_changed_(); }
 }
 
-void EngineConfig::set_audio_input_channel(AudioDevice::Channel ch)
+void EngineConfig::set_audio_input_channel(AudioChannel ch)
 {
   if (ch != audio_in_channel_) { audio_in_channel_ = ch; if (on_config_changed_) on_config_changed_(); }
 }
@@ -272,7 +287,7 @@ void EngineConfig::set_audio_output_name(std::string const& name)
   if (name != sound_out_name_) { sound_out_name_ = name; if (on_config_changed_) on_config_changed_(); }
 }
 
-void EngineConfig::set_audio_output_channel(AudioDevice::Channel ch)
+void EngineConfig::set_audio_output_channel(AudioChannel ch)
 {
   if (ch != audio_out_channel_) { audio_out_channel_ = ch; if (on_config_changed_) on_config_changed_(); }
 }
@@ -332,51 +347,47 @@ std::vector<std::string> EngineConfig::available_audio_outputs()
   return enumerate_alsa_pcm(false);
 }
 
-JsonValue EngineConfig::to_json() const
+std::string EngineConfig::to_kv_line(char sep) const
 {
-  JsonValue o = JsonValue::object();
-  o.set("my_callsign", my_callsign_);
-  o.set("my_grid", my_grid_);
-  o.set("rig_name", rig_params_.rig_name);
-  o.set("serial_port", rig_params_.serial_port);
-  o.set("baud", rig_params_.baud);
-  o.set("ptt_method", ptt_method_to_string(rig_params_.ptt_type));
-  o.set("split_mode", split_mode_to_string(rig_params_.split_mode));
-  o.set("poll_interval", rig_params_.poll_interval);
-  o.set("sound_in", sound_in_name_);
-  o.set("sound_out", sound_out_name_);
-  o.set("audio_in_channel", std::string(AudioDevice::toString(audio_in_channel_)));
-  o.set("audio_out_channel", std::string(AudioDevice::toString(audio_out_channel_)));
-  o.set("rx_bandwidth", rx_bandwidth_);
-  o.set("tx_delay", tx_delay_);
-  o.set("psk_reporter", psk_reporter_);
-  return o;
+  std::ostringstream oss;
+  oss << "my_callsign=" << sanitize_field(my_callsign_)
+      << sep << "my_grid=" << sanitize_field(my_grid_)
+      << sep << "rig_name=" << sanitize_field(rig_params_.rig_name)
+      << sep << "serial_port=" << sanitize_field(rig_params_.serial_port)
+      << sep << "baud=" << rig_params_.baud
+      << sep << "ptt_method=" << ptt_method_to_string(rig_params_.ptt_type)
+      << sep << "split_mode=" << split_mode_to_string(rig_params_.split_mode)
+      << sep << "poll_interval=" << rig_params_.poll_interval
+      << sep << "sound_in=" << sanitize_field(sound_in_name_)
+      << sep << "sound_out=" << sanitize_field(sound_out_name_)
+      << sep << "audio_in_channel=" << audio_channel_to_string(audio_in_channel_)
+      << sep << "audio_out_channel=" << audio_channel_to_string(audio_out_channel_)
+      << sep << "rx_bandwidth=" << rx_bandwidth_
+      << sep << "tx_delay=" << tx_delay_
+      << sep << "psk_reporter=" << (psk_reporter_ ? 1 : 0);
+  return oss.str();
 }
 
-bool EngineConfig::apply_json(JsonValue const& patch, std::string * /*error*/)
+bool EngineConfig::set_key_value(std::string const& key, std::string const& val)
 {
-  if (!patch.is_object()) return false;
   auto rig = rig_params_;
-  bool rig_dirty = false;
-
-  if (patch.contains("my_callsign")) set_my_callsign(patch.value("my_callsign").as_string());
-  if (patch.contains("my_grid")) set_my_grid(patch.value("my_grid").as_string());
-  if (patch.contains("rig_name")) { rig.rig_name = patch.value("rig_name").as_string(); rig_dirty = true; }
-  if (patch.contains("serial_port")) { rig.serial_port = patch.value("serial_port").as_string(); rig_dirty = true; }
-  if (patch.contains("baud")) { rig.baud = patch.value("baud").as_int(rig.baud); rig_dirty = true; }
-  if (patch.contains("ptt_method")) { rig.ptt_type = parse_ptt_method(patch.value("ptt_method").as_string()); rig_dirty = true; }
-  if (patch.contains("split_mode")) { rig.split_mode = parse_split_mode(patch.value("split_mode").as_string()); rig_dirty = true; }
-  if (patch.contains("poll_interval")) { rig.poll_interval = patch.value("poll_interval").as_int(rig.poll_interval); rig_dirty = true; }
-  if (rig_dirty) set_rig_params(rig);
-
-  if (patch.contains("sound_in")) set_audio_input_name(patch.value("sound_in").as_string());
-  if (patch.contains("sound_out")) set_audio_output_name(patch.value("sound_out").as_string());
-  if (patch.contains("audio_in_channel")) set_audio_input_channel(AudioDevice::fromString(patch.value("audio_in_channel").as_string()));
-  if (patch.contains("audio_out_channel")) set_audio_output_channel(AudioDevice::fromString(patch.value("audio_out_channel").as_string()));
-  if (patch.contains("rx_bandwidth")) set_rx_bandwidth(patch.value("rx_bandwidth").as_int(rx_bandwidth_));
-  if (patch.contains("tx_delay")) set_tx_delay(patch.value("tx_delay").as_double(tx_delay_));
-  if (patch.contains("psk_reporter")) set_spot_to_psk_reporter(patch.value("psk_reporter").as_bool(psk_reporter_));
-  return true;
+  if (key == "my_callsign")       { set_my_callsign(val); return true; }
+  if (key == "my_grid")           { set_my_grid(val); return true; }
+  if (key == "rig_name")          { rig.rig_name = val; set_rig_params(rig); return true; }
+  if (key == "serial_port")       { rig.serial_port = val; set_rig_params(rig); return true; }
+  if (key == "network_port")      { rig.network_port = val; set_rig_params(rig); return true; }
+  if (key == "baud")              { rig.baud = std::atoi(val.c_str()); set_rig_params(rig); return true; }
+  if (key == "ptt_method")        { rig.ptt_type = parse_ptt_method(val); set_rig_params(rig); return true; }
+  if (key == "split_mode")        { rig.split_mode = parse_split_mode(val); set_rig_params(rig); return true; }
+  if (key == "poll_interval")     { rig.poll_interval = std::atoi(val.c_str()); set_rig_params(rig); return true; }
+  if (key == "sound_in")          { set_audio_input_name(val); return true; }
+  if (key == "sound_out")         { set_audio_output_name(val); return true; }
+  if (key == "audio_in_channel")  { set_audio_input_channel(audio_channel_from_string(val)); return true; }
+  if (key == "audio_out_channel") { set_audio_output_channel(audio_channel_from_string(val)); return true; }
+  if (key == "rx_bandwidth")      { set_rx_bandwidth(std::atoi(val.c_str())); return true; }
+  if (key == "tx_delay")          { set_tx_delay(std::atof(val.c_str())); return true; }
+  if (key == "psk_reporter")      { set_spot_to_psk_reporter(parse_bool_str(val)); return true; }
+  return false;
 }
 
 } // namespace forkedjtx

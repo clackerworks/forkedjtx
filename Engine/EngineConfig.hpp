@@ -6,9 +6,9 @@
 #include <string>
 #include <vector>
 
-#include "Audio/AudioDevice.hpp"
+#include "config.h"
+#include "Audio/AudioChannel.hpp"
 #include "Engine/IniFile.hpp"
-#include "Engine/Json.hpp"
 
 namespace forkedjtx {
 
@@ -29,7 +29,7 @@ struct RigParams
   std::string serial_port;
   std::string network_port;
   std::string usb_port;
-  int baud {4800};
+  int baud {FORKEDJTX_DEFAULT_BAUD};
   DataBits data_bits {DataBits::Default};
   StopBits stop_bits {StopBits::Default};
   Handshake handshake {Handshake::Default};
@@ -41,7 +41,7 @@ struct RigParams
   std::string ptt_port;
   TXAudioSource audio_source {TXAudioSource::Front};
   SplitMode split_mode {SplitMode::None};
-  int poll_interval {1};
+  int poll_interval {FORKEDJTX_DEFAULT_POLL};
 
   bool operator==(RigParams const& o) const
   {
@@ -74,8 +74,7 @@ struct RigState
   bool operator!=(RigState const& o) const { return !(*this == o); }
 };
 
-// Pure C++17 headless configuration store (ALSA + IniFile + JsonValue; zero Qt).
-// Compatible with existing ~/.config/WSJT-X.ini [Configuration] keys.
+// Pure C++17 headless configuration store (ALSA + IniFile; zero Qt, zero JSON).
 class EngineConfig final
 {
 public:
@@ -110,13 +109,13 @@ public:
 
   std::string const& audio_input_name() const { return sound_in_name_; }
   void set_audio_input_name(std::string const& name);
-  AudioDevice::Channel audio_input_channel() const { return audio_in_channel_; }
-  void set_audio_input_channel(AudioDevice::Channel ch);
+  AudioChannel audio_input_channel() const { return audio_in_channel_; }
+  void set_audio_input_channel(AudioChannel ch);
 
   std::string const& audio_output_name() const { return sound_out_name_; }
   void set_audio_output_name(std::string const& name);
-  AudioDevice::Channel audio_output_channel() const { return audio_out_channel_; }
-  void set_audio_output_channel(AudioDevice::Channel ch);
+  AudioChannel audio_output_channel() const { return audio_out_channel_; }
+  void set_audio_output_channel(AudioChannel ch);
 
   std::string resolve_audio_input() const;
   std::string resolve_audio_output() const;
@@ -138,8 +137,9 @@ public:
   Frequency apply_calibration(Frequency f) const;
   Frequency remove_calibration(Frequency f) const;
 
-  JsonValue to_json() const;
-  bool apply_json(JsonValue const& patch, std::string * error = nullptr);
+  // Plain-text key/value interface for line-oriented UNIX socket & CLI
+  std::string to_kv_line(char sep = '\t') const;
+  bool set_key_value(std::string const& key, std::string const& val);
 
   void set_config_changed_callback(std::function<void()> cb) { on_config_changed_ = std::move(cb); }
 
@@ -154,10 +154,10 @@ private:
   RigParams rig_params_;
   DataMode data_mode_ {DataMode::None};
 
-  std::string sound_in_name_ {"default"};
-  std::string sound_out_name_ {"default"};
-  AudioDevice::Channel audio_in_channel_ {AudioDevice::Mono};
-  AudioDevice::Channel audio_out_channel_ {AudioDevice::Mono};
+  std::string sound_in_name_ {FORKEDJTX_DEFAULT_IN_DEV};
+  std::string sound_out_name_ {FORKEDJTX_DEFAULT_OUT_DEV};
+  AudioChannel audio_in_channel_ {AudioChannel::Mono};
+  AudioChannel audio_out_channel_ {AudioChannel::Mono};
 
   int32_t rx_bandwidth_ {2500};
   double tx_delay_ {0.2};

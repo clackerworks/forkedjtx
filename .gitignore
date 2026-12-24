@@ -27,3 +27,4 @@ build/
 build-engine/
 __pycache__/
 *.pyc
+config.h

@@ -1,4 +1,3 @@
-#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
@@ -17,10 +16,10 @@ void print_usage(char const * prog)
 {
   std::cout
       << "Usage: " << prog << " [options]\n"
-      << "  -c, --config <path>      Path to INI settings file (default: ~/.config/WSJT-X.ini)\n"
+      << "  -c, --config <path>      Path to INI settings file\n"
       << "      --list-audio         List ALSA audio input and output devices and exit\n"
-      << "      --no-rig             Only print loaded config JSON and exit\n"
-      << "      --ptt-test <sec>     Key CAT PTT for N seconds (zero audio) after rig comes online\n"
+      << "      --no-rig             Only print loaded config and exit\n"
+      << "      --ptt-test <sec>     Key PTT for N seconds (zero audio) after rig comes online\n"
       << "  -h, --help               Show this help message\n";
 }
 
@@ -50,14 +49,14 @@ int main(int argc, char *argv[])
     case 1002: no_rig = true; break;
     case 1003: ptt_seconds = std::atoi(optarg); break;
     case 'h': print_usage(argv[0]); return 0;
-    default: print_usage(argv[0]); return 1;
+    default:  print_usage(argv[0]); return 1;
     }
   }
 
   forkedjtx::EngineConfig config(cfg_path);
   config.load();
 
-  std::cout << "=== EngineConfig JSON ===\n" << config.to_json().dump(4) << "\n";
+  std::cout << "=== EngineConfig ===\n" << config.to_kv_line('\n') << "\n";
 
   if (list_audio) {
     std::cout << "=== Audio Inputs ===\n";
@@ -71,9 +70,7 @@ int main(int argc, char *argv[])
     return 0;
   }
 
-  if (no_rig) {
-    return 0;
-  }
+  if (no_rig) return 0;
 
   std::mutex mu;
   std::condition_variable cv;
