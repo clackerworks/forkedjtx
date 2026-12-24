@@ -23,3 +23,5 @@ lib/77bit/tmp
 lib/tmp
 lib/ftrsd
 build-engine/
+build/
+build-engine/

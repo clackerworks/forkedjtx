@@ -25,22 +25,25 @@ See [`DECOUPLING_PLAN.md`](DECOUPLING_PLAN.md) for the full 4-phase plan:
 - **Phase 3 (done):** Headless WebSocket daemon `forkedjtxd` (`Engine/DaemonServer.{hpp,cpp}`, `Engine/forkedjtxd.cpp`) exposing JSON-RPC 2.0 control/events and binary `"FJXS"` FFTW3f waterfall frames (512 bins, 0–3000 Hz, ~1.8 KB/s) plus zero-dependency client probe `tools/forkedjtx_ws_probe.py`.
 - **Phase 4 (done — Web UI):** Single-port HTTP + WebSocket serving in `forkedjtxd` (`--web-dir`, auto-detected `web/`) + zero-dependency HTML5 Canvas waterfall, live spectrum scope, FT8/FT4/WSPR monitoring (`wsprd` 2-minute decoder + mode-aware QDX band presets, `1400–1600 Hz` WSPR waterfall passband overlay, WSPR Spots + Heard Stations summary tables, RX level meter, and Tune/HALT controls in `web/index.html`).
 
-## Building the Headless Engine, CLI Tools & Daemon
+## Building (Linux-Only, Zero Qt5Widgets, Zero Boost.Log)
 
 ```bash
-mkdir -p build-engine && cd build-engine
-cmake ../Engine -DCMAKE_BUILD_TYPE=Release
+mkdir -p build && cd build
+cmake .. -DCMAKE_BUILD_TYPE=Release
 make -j1
 
-# Phase 1: list ALSA devices & test CAT PTT (zero QtWidgets / X11)
+# Or engine/daemon only (skip Fortran jt9/wsprd rebuild):
+# cmake .. -DCMAKE_BUILD_TYPE=Release -DFORKEDJTX_BUILD_DECODERS=OFF
+
+# List ALSA devices & test CAT PTT (zero X11)
 env -u DISPLAY ./forkedjtx-rig-probe --list-audio
 env -u DISPLAY ./forkedjtx-rig-probe --ptt-test 3
 
-# Phase 2: live headless FT8/FT4 receiver & decoder (requires jt9 binary)
+# Live headless FT8/FT4/WSPR CLI receiver
 env -u DISPLAY ./forkedjtx-rx --mode FT8 --freq 14074000 --duration 45
 env -u DISPLAY ./forkedjtx-rx --mode FT8 --json
 
-# Phase 3 & 4: headless daemon serving HTTP Web UI + WebSocket JSON-RPC + binary FJXS waterfall on one port
+# Headless daemon serving HTTP Web UI + WebSocket JSON-RPC + binary FJXS waterfall on one port
 env -u DISPLAY ./forkedjtxd --bind 127.0.0.1 --port 7373
 # Then tunnel from your desktop and open http://127.0.0.1:7373/
 ssh -L 7373:127.0.0.1:7373 <user>@<host>
