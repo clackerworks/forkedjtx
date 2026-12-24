@@ -4,7 +4,7 @@
 #ifndef FORKEDJTX_CONFIG_H_
 #define FORKEDJTX_CONFIG_H_
 
-#define FORKEDJTX_VERSION         "0.7.0"
+#define FORKEDJTX_VERSION         "0.8.0"
 #define FORKEDJTX_DEFAULT_SOCKET  "/tmp/forkedjtxd.sock"
 #define FORKEDJTX_DEFAULT_MODE    "FT8"
 #define FORKEDJTX_DEFAULT_DEPTH   3

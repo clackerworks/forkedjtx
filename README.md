@@ -12,13 +12,13 @@ This fork started while debugging a QRP Labs QDX transceiver on a 32-bit `i386` 
 
 ### From ABI Workaround to Zero-Qt, Zero-Hamlib, Zero-CMake
 
-Initially fixed by isolating `RIG->state` access in a `_TIME_BITS=64` C compatibility shim (`41c867d`), `forkedjtx` subsequently dropped Qt5, Boost.Log, `libhamlib`, `cmake`, and embedded JSON parsing altogether — leaving a pure C++17 + POSIX daemon built with plain `make` and `config.mk`.
+Initially fixed by isolating `RIG->state` access in a `_TIME_BITS=64` C compatibility shim (`41c867d`), `forkedjtx` subsequently dropped Qt5, Boost.Log, `libhamlib`, `cmake`, and embedded JSON parsing altogether — leaving a **pure POSIX C11** daemon (`gcc` + `gfortran` only — zero `g++`, zero `libstdc++`) built with plain `make` and `config.mk`.
 
 ## Architecture
 
-- **Zero Qt, zero Hamlib, zero Boost, zero CMake, zero JSON in C++.**
-- **Runtime links (`forkedjtxd`, `390 KB`):** **only** `libasound.so.2` (ALSA) and `libfftw3f.so.3` (FFTW3) plus standard C/C++ runtime libraries.
-- **Build dependencies:** `make`, `g++` (C++17), `gfortran` (for `jt9`/`wsprd`), `libasound2-dev`, `libfftw3-dev`.
+- **100% Pure POSIX C11 + Fortran:** Zero C++ (`g++`/`libstdc++`), zero Qt, zero Hamlib, zero Boost (even header-only `<boost/crc.hpp>` replaced with `lib/crc.c`), zero CMake, zero JSON.
+- **Runtime links (`forkedjtxd`, `123 KB`):** literally **only** `libasound.so.2`, `libfftw3f.so.3`, `libm.so.6`, and `libc.so.6` (`forkedjtx-rig-probe` is `61 KB` and links only `libasound.so.2`, `libm.so.6`, `libc.so.6`).
+- **Build dependencies:** `make`, `gcc` (C11), `gfortran` (for `jt9`/`wsprd`), `libasound2-dev`, `libfftw3-dev`.
 - **Compile-time defaults:** `config.def.h` (copied to `config.h` on build), overridable at runtime via `~/.config/WSJT-X.ini` (or `-c <file>`) and CLI flags.
 - **Native POSIX `RigController`:** Built-in `termios` Kenwood/TS-480 serial CAT (QRP Labs QDX/QMX/QCX, Kenwood, Elecraft, uSDX), native `rigctld` TCP client (`host:4532`) for any other rig, direct `ioctl(TIOCMSET)` DTR/RTS PTT, and None/VOX mode.
 - **Native DSP & Decoders:** Direct ALSA capture/playback, `fftw3f` 512-bin waterfall, POSIX `shm_open`/`mmap`/`flock` shared memory to `jt9` (FT8/FT4), and `wsprd` (WSPR-2).

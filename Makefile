@@ -5,18 +5,17 @@ BUILDDIR = build
 OBJDIR   = $(BUILDDIR)/obj
 MODDIR   = $(BUILDDIR)/mod
 
-ENGINE_CXXSRCS = \
-	Engine/EngineConfig.cpp \
-	Engine/RigController.cpp \
-	Engine/ForkedJTXEngine.cpp \
-	Audio/soundin.cpp \
-	Audio/soundout.cpp \
-	Detector/Detector.cpp
-
 ENGINE_CSRCS = \
-	Engine/fil4_compat.c
+	Engine/ini_file.c \
+	Engine/engine_config.c \
+	Engine/rig_controller.c \
+	Engine/forkedjtx_engine.c \
+	Engine/fil4_compat.c \
+	Audio/soundin.c \
+	Audio/soundout.c \
+	Detector/detector.c
 
-ENGINE_OBJS = $(ENGINE_CXXSRCS:%.cpp=$(OBJDIR)/%.cpp.o) $(ENGINE_CSRCS:%.c=$(OBJDIR)/%.c.o)
+ENGINE_OBJS = $(ENGINE_CSRCS:%.c=$(OBJDIR)/%.c.o)
 ENGINE_LIB  = $(BUILDDIR)/libforkedjtx_engine.a
 ENGINE_LIBS = $(ENGINE_LIB) $(ALSA_LIBS) $(FFTW_LIBS) $(RT_LIBS) $(PTHREAD_LIBS) $(MATH_LIBS)
 
@@ -71,10 +70,8 @@ WSJT_CSRCS = \
 	lib/superfox/qpc/qpc_n127k50q128.c \
 	lib/superfox/qpc/qpc_subs.c
 
-WSJT_CXXSRCS = \
-	lib/crc10.cpp \
-	lib/crc13.cpp \
-	lib/crc14.cpp
+WSJT_CRC_SRCS = \
+	lib/crc.c
 
 WSJT_FSRCS = \
 	lib/types.f90 \
@@ -371,8 +368,8 @@ WSJT_FSRCS = \
 	lib/qra/q65/q65_loops.f90
 
 WSJT_FOBJS = $(patsubst %.f,$(OBJDIR)/%.o,$(patsubst %.f90,$(OBJDIR)/%.o,$(WSJT_FSRCS)))
-WSJT_COBJS = $(WSJT_CSRCS:%.c=$(OBJDIR)/%.c.o) $(WSJT_CXXSRCS:%.cpp=$(OBJDIR)/%.cpp.o)
-JT9_OBJS   = $(OBJDIR)/lib/jt9.o $(OBJDIR)/lib/jt9a.o $(OBJDIR)/lib/shmem.cpp.o
+WSJT_COBJS = $(WSJT_CSRCS:%.c=$(OBJDIR)/%.c.o) $(WSJT_CRC_SRCS:%.c=$(OBJDIR)/%.c.o)
+JT9_OBJS   = $(OBJDIR)/lib/jt9.o $(OBJDIR)/lib/jt9a.o $(OBJDIR)/lib/shmem.c.o
 
 ENGINE_BINS  = $(BUILDDIR)/forkedjtxd $(BUILDDIR)/forkedjtx-rx $(BUILDDIR)/forkedjtx-rig-probe
 DECODER_BINS = $(BUILDDIR)/wsprd $(BUILDDIR)/jt9
@@ -388,31 +385,27 @@ decoders: $(DECODER_BINS)
 config.h: config.def.h
 	cp config.def.h config.h
 
-# --- C / C++ rules (.c.o / .cpp.o never collide with Fortran .o) ---
-$(OBJDIR)/%.cpp.o: %.cpp config.h
+# --- Pure C11 rules (.c.o never collides with Fortran .o) ---
+$(OBJDIR)/lib/%.c.o: lib/%.c
 	@mkdir -p $(dir $@)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(LIB_CFLAGS) -c $< -o $@
 
 $(OBJDIR)/%.c.o: %.c config.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-$(OBJDIR)/lib/crc14.cpp.o: lib/crc14.cpp
-	@mkdir -p $(dir $@)
-	$(CXX) $(CPPFLAGS) -O2 -fpermissive -c $< -o $@
-
 $(ENGINE_LIB): $(ENGINE_OBJS)
 	@mkdir -p $(dir $@)
 	$(AR) rcs $@ $^
 
-$(BUILDDIR)/forkedjtxd: $(OBJDIR)/Engine/DaemonServer.cpp.o $(OBJDIR)/Engine/forkedjtxd.cpp.o $(ENGINE_LIB)
-	$(CXX) $(OBJDIR)/Engine/DaemonServer.cpp.o $(OBJDIR)/Engine/forkedjtxd.cpp.o $(ENGINE_LIBS) -o $@
+$(BUILDDIR)/forkedjtxd: $(OBJDIR)/Engine/daemon_server.c.o $(OBJDIR)/Engine/forkedjtxd.c.o $(ENGINE_LIB)
+	$(CC) $(OBJDIR)/Engine/daemon_server.c.o $(OBJDIR)/Engine/forkedjtxd.c.o $(ENGINE_LIBS) -o $@
 
-$(BUILDDIR)/forkedjtx-rx: $(OBJDIR)/Engine/forkedjtx_rx.cpp.o $(ENGINE_LIB)
-	$(CXX) $(OBJDIR)/Engine/forkedjtx_rx.cpp.o $(ENGINE_LIBS) -o $@
+$(BUILDDIR)/forkedjtx-rx: $(OBJDIR)/Engine/forkedjtx_rx.c.o $(ENGINE_LIB)
+	$(CC) $(OBJDIR)/Engine/forkedjtx_rx.c.o $(ENGINE_LIBS) -o $@
 
-$(BUILDDIR)/forkedjtx-rig-probe: $(OBJDIR)/Engine/forkedjtx_rig_probe.cpp.o $(ENGINE_LIB)
-	$(CXX) $(OBJDIR)/Engine/forkedjtx_rig_probe.cpp.o $(ENGINE_LIBS) -o $@
+$(BUILDDIR)/forkedjtx-rig-probe: $(OBJDIR)/Engine/forkedjtx_rig_probe.c.o $(ENGINE_LIB)
+	$(CC) $(OBJDIR)/Engine/forkedjtx_rig_probe.c.o $(ENGINE_LIBS) -o $@
 
 # --- wsprd ---
 $(OBJDIR)/wsprd/%.o: %.c
@@ -455,8 +448,8 @@ $(BUILDDIR)/libwsjt_cxx.a: $(WSJT_COBJS)
 $(OBJDIR)/lib/jt9.o $(OBJDIR)/lib/jt9a.o: $(BUILDDIR)/libwsjt_fort.a
 
 $(BUILDDIR)/jt9: $(BUILDDIR)/libwsjt_fort.a $(BUILDDIR)/libwsjt_cxx.a $(JT9_OBJS)
-	$(CXX) $(JT9_OBJS) $(BUILDDIR)/libwsjt_fort.a $(BUILDDIR)/libwsjt_cxx.a \
-		-lgfortran -lgomp $(FFTW_LIBS) $(FFTW_THREADS_LIBS) $(RT_LIBS) $(MATH_LIBS) -o $@
+	$(FC) -fopenmp $(JT9_OBJS) $(BUILDDIR)/libwsjt_fort.a $(BUILDDIR)/libwsjt_cxx.a \
+		$(FFTW_LIBS) $(FFTW_THREADS_LIBS) $(RT_LIBS) $(MATH_LIBS) -o $@
 
 install: all
 	mkdir -p $(DESTDIR)$(PREFIX)/bin

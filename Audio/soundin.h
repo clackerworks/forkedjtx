@@ -1,43 +1,38 @@
-#ifndef SOUNDIN_H__
-#define SOUNDIN_H__
+#ifndef FORKEDJTX_SOUNDIN_H_
+#define FORKEDJTX_SOUNDIN_H_
 
-#include <atomic>
-#include <cstddef>
-#include <cstdint>
-#include <functional>
-#include <string>
-#include <thread>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
-#include "Audio/AudioChannel.hpp"
+#include "Audio/audio_channel.h"
 
-// Direct Linux ALSA capture delivering de-interleaved mono S16_LE PCM chunks via callback.
-class SoundInput
-{
-public:
-  using SampleCallback = std::function<void(int16_t const *, size_t)>;
+typedef void (*soundin_samples_cb)(void * ctx, int16_t const * samples, size_t frames);
+typedef void (*soundin_msg_cb)(void * ctx, char const * msg);
 
-  SoundInput() = default;
-  ~SoundInput();
+typedef struct {
+  char device_name[128];
+  unsigned int sample_rate;
+  audio_channel_t channel;
+  soundin_samples_cb on_samples;
+  void * samples_ctx;
+  soundin_msg_cb on_error;
+  void * error_ctx;
+  soundin_msg_cb on_status;
+  void * status_ctx;
+  atomic_bool running;
+  atomic_bool suspended;
+  bool thread_started;
+  pthread_t thread;
+} sound_in_t;
 
-  SoundInput(SoundInput const&) = delete;
-  SoundInput& operator=(SoundInput const&) = delete;
-
-  void set_error_callback(std::function<void(std::string const&)> cb) { on_error_ = std::move(cb); }
-  void set_status_callback(std::function<void(std::string const&)> cb) { on_status_ = std::move(cb); }
-
-  void start(std::string const& device_name, unsigned sample_rate, AudioChannel ch, SampleCallback on_samples);
-  void suspend();
-  void resume();
-  void stop();
-
-private:
-  void capture_loop(std::string device_name, unsigned sample_rate, AudioChannel ch, SampleCallback on_samples);
-
-  std::atomic<bool> running_ {false};
-  std::atomic<bool> suspended_ {false};
-  std::thread thread_;
-  std::function<void(std::string const&)> on_error_;
-  std::function<void(std::string const&)> on_status_;
-};
+void sound_in_init(sound_in_t * s);
+void sound_in_start(sound_in_t * s, char const * device_name, unsigned int sample_rate,
+                    audio_channel_t ch, soundin_samples_cb on_samples, void * samples_ctx);
+void sound_in_suspend(sound_in_t * s);
+void sound_in_resume(sound_in_t * s);
+void sound_in_stop(sound_in_t * s);
 
 #endif
