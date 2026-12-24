@@ -12,6 +12,12 @@
 #include <QJsonValue>
 #include <QDebug>
 #include <hamlib/rig.h>
+extern "C" {
+  vfo_t hamlib_compat_get_tx_vfo (const RIG * rig);
+  void hamlib_compat_set_tx_vfo (RIG * rig, vfo_t vfo);
+  vfo_t hamlib_compat_get_vfo_list (const RIG * rig);
+  ptt_type_t hamlib_compat_get_ptt_type (const RIG * rig);
+}
 #include "pimpl_impl.hpp"
 #include "moc_HamlibTransceiver.cpp"
 
@@ -115,13 +121,13 @@ namespace
     hamlib_tx_vfo_fixup (RIG * rig, vfo_t tx_vfo)
       : rig_ {rig}
     {
-      original_vfo_ = rig_->state.tx_vfo;
-      rig_->state.tx_vfo = tx_vfo;
+      original_vfo_ = hamlib_compat_get_tx_vfo (rig_);
+      hamlib_compat_set_tx_vfo (rig_, tx_vfo);
     }
 
     ~hamlib_tx_vfo_fixup ()
     {
-      rig_->state.tx_vfo = original_vfo_;
+      hamlib_compat_set_tx_vfo (rig_, original_vfo_);
     }
 
   private:
@@ -287,13 +293,13 @@ std::tuple<vfo_t, vfo_t> HamlibTransceiver::impl::get_vfos (bool for_split) cons
       // support this way around
 
       CAT_TRACE ("rig_set_vfo VFO=A/MAIN");
-      error_check (rig_set_vfo (rig_.data (), rig_->state.vfo_list & RIG_VFO_A ? RIG_VFO_A : RIG_VFO_MAIN), tr ("setting current VFO"));
+      error_check (rig_set_vfo (rig_.data (), hamlib_compat_get_vfo_list (rig_.data ()) & RIG_VFO_A ? RIG_VFO_A : RIG_VFO_MAIN), tr ("setting current VFO"));
     }
   // else only toggle available but VFOs should be substitutable 
 
-  auto rx_vfo = rig_->state.vfo_list & RIG_VFO_A ? RIG_VFO_A : RIG_VFO_MAIN;
+  auto rx_vfo = hamlib_compat_get_vfo_list (rig_.data ()) & RIG_VFO_A ? RIG_VFO_A : RIG_VFO_MAIN;
   auto tx_vfo = (WSJT_RIG_NONE_CAN_SPLIT || !is_dummy_) && for_split
-    ? (rig_->state.vfo_list & RIG_VFO_B ? RIG_VFO_B : RIG_VFO_SUB)
+    ? (hamlib_compat_get_vfo_list (rig_.data ()) & RIG_VFO_B ? RIG_VFO_B : RIG_VFO_SUB)
     : rx_vfo;
   if (reversed_)
     {
@@ -320,7 +326,7 @@ QByteArray HamlibTransceiver::impl::get_conf (char const * item)
   QByteArray value {128, '\0'};
   if (RIG_CONF_END != token)	// only get if valid for rig model
     {
-      error_check (rig_get_conf (rig_.data (), token, value.data ()), tr ("getting a configuration item"));
+      error_check (rig_get_conf2 (rig_.data (), token, value.data (), value.size ()), tr ("getting a configuration item"));
     }
   return value;
 }
@@ -646,7 +652,7 @@ int HamlibTransceiver::do_start ()
       m_->get_vfo_works_ = false;
       // determine if the rig uses single VFO addressing i.e. A/B and
       // no get_vfo function
-      if (m_->rig_->state.vfo_list & RIG_VFO_B)
+      if (hamlib_compat_get_vfo_list (m_->rig_.data ()) & RIG_VFO_B)
         {
           m_->one_VFO_ = true;
         }
@@ -687,7 +693,7 @@ int HamlibTransceiver::do_start ()
           else
             {
               CAT_TRACE ("rig_set_vfo to other VFO");
-              rc = rig_set_vfo (m_->rig_.data (), m_->rig_->state.vfo_list & RIG_VFO_B ? RIG_VFO_B : RIG_VFO_SUB);
+              rc = rig_set_vfo (m_->rig_.data (), hamlib_compat_get_vfo_list (m_->rig_.data ()) & RIG_VFO_B ? RIG_VFO_B : RIG_VFO_SUB);
               if (-RIG_ENAVAIL == rc || -RIG_ENIMPL == rc)
                 {
                   // if we are talking to netrigctl then toggle VFO op
@@ -730,7 +736,7 @@ int HamlibTransceiver::do_start ()
               else
                 {
                   CAT_TRACE ("rig_set_vfo A/MAIN");
-                  m_->error_check (rig_set_vfo (m_->rig_.data (), m_->rig_->state.vfo_list & RIG_VFO_A ? RIG_VFO_A : RIG_VFO_MAIN), tr ("setting current VFO"));
+                  m_->error_check (rig_set_vfo (m_->rig_.data (), hamlib_compat_get_vfo_list (m_->rig_.data ()) & RIG_VFO_A ? RIG_VFO_A : RIG_VFO_MAIN), tr ("setting current VFO"));
                 }
 
               if (f1 != f2 || m != mb || w != wb)	// we must have started with MAIN/A
@@ -889,7 +895,7 @@ void HamlibTransceiver::do_frequency (Frequency f, MODE m, bool no_ignore)
       // for the 1st time as a band change may cause a recalled mode to be
       // set
       vfo_t target_vfo = RIG_VFO_CURR;
-      if (!(m_->rig_->state.vfo_list & RIG_VFO_B))
+      if (!(hamlib_compat_get_vfo_list (m_->rig_.data ()) & RIG_VFO_B))
         {
           target_vfo = RIG_VFO_MAIN; // no VFO A/B so force to Rx on MAIN
         }
@@ -1051,7 +1057,7 @@ void HamlibTransceiver::do_mode (MODE mode)
   auto new_mode = m_->map_mode (mode);
 
   vfo_t target_vfo = RIG_VFO_CURR;
-  if (!(m_->rig_->state.vfo_list & RIG_VFO_B))
+  if (!(hamlib_compat_get_vfo_list (m_->rig_.data ()) & RIG_VFO_B))
     {
       target_vfo = RIG_VFO_MAIN; // no VFO A/B so force to Rx on MAIN
     }
@@ -1164,8 +1170,8 @@ void HamlibTransceiver::do_poll ()
           // the other one directly because we can't glitch the Rx
           m_->error_check (rig_get_freq (m_->rig_.data ()
                                          , m_->reversed_
-                                         ? (m_->rig_->state.vfo_list & RIG_VFO_A ? RIG_VFO_A : RIG_VFO_MAIN)
-                                         : (m_->rig_->state.vfo_list & RIG_VFO_B ? RIG_VFO_B : RIG_VFO_SUB)
+                                         ? (hamlib_compat_get_vfo_list (m_->rig_.data ()) & RIG_VFO_A ? RIG_VFO_A : RIG_VFO_MAIN)
+                                         : (hamlib_compat_get_vfo_list (m_->rig_.data ()) & RIG_VFO_B ? RIG_VFO_B : RIG_VFO_SUB)
                                          , &f), tr ("getting other VFO frequency"));
           f = std::round (f);
           CAT_TRACE ("rig_get_freq other VFO=" << f);
@@ -1195,7 +1201,7 @@ void HamlibTransceiver::do_poll ()
         }
     }
 
-  if (RIG_PTT_NONE != m_->rig_->state.pttport.type.ptt && rig_get_function_ptr (m_->model_, RIG_FUNCTION_GET_PTT))
+  if (RIG_PTT_NONE != hamlib_compat_get_ptt_type (m_->rig_.data ()) && rig_get_function_ptr (m_->model_, RIG_FUNCTION_GET_PTT))
     {
       ptt_t p;
       auto rc = rig_get_ptt (m_->rig_.data (), RIG_VFO_CURR, &p);
@@ -1215,7 +1221,7 @@ void HamlibTransceiver::do_ptt (bool on)
   CAT_TRACE ("PTT: " << on << " " << state () << " reversed=" << m_->reversed_);
   if (on)
     {
-      if (RIG_PTT_NONE != m_->rig_->state.pttport.type.ptt)
+      if (RIG_PTT_NONE != hamlib_compat_get_ptt_type (m_->rig_.data ()))
         {
           CAT_TRACE ("rig_set_ptt PTT=true");
           auto ptt_type = rig_get_caps_int (m_->model_, RIG_CAPS_PTT_TYPE);
@@ -1226,7 +1232,7 @@ void HamlibTransceiver::do_ptt (bool on)
     }
   else
     {
-      if (RIG_PTT_NONE != m_->rig_->state.pttport.type.ptt)
+      if (RIG_PTT_NONE != hamlib_compat_get_ptt_type (m_->rig_.data ()))
         {
           CAT_TRACE ("rig_set_ptt PTT=false");
           m_->error_check (rig_set_ptt (m_->rig_.data (), RIG_VFO_CURR, RIG_PTT_OFF), tr ("setting PTT off"));
