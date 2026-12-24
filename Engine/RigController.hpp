@@ -1,75 +1,90 @@
 #ifndef RIG_CONTROLLER_HPP_
 #define RIG_CONTROLLER_HPP_
 
-#include <QObject>
-#include <QVector>
-#include <QMetaObject>
-#include <QString>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
 
-#include "Radio.hpp"
-#include "EngineConfig.hpp"
-#include "Transceiver/Transceiver.hpp"
-#include "Transceiver/TransceiverFactory.hpp"
-
-class QThread;
+#include "Engine/EngineConfig.hpp"
 
 namespace forkedjtx {
 
-// Headless rig lifecycle & CAT/PTT controller extracted from Configuration::impl.
-// Owns the worker QThread and Transceiver instance with zero GUI dependencies.
-class RigController final : public QObject
+// Pure C++17 direct libhamlib rig controller running on its own worker thread (zero Qt).
+// Preserves the Debian Trixie i386 libhamlib4t64 _TIME_BITS=64 ABI fix via hamlib_state_compat.c.
+class RigController final
 {
-  Q_OBJECT
-
 public:
-  using Frequency = Radio::Frequency;
-  using MODE = Transceiver::MODE;
-  using TransceiverState = Transceiver::TransceiverState;
+  explicit RigController(EngineConfig const * config);
+  ~RigController();
 
-  explicit RigController(EngineConfig const * config, QObject * parent = nullptr);
-  ~RigController() override;
+  RigController(RigController const&) = delete;
+  RigController& operator=(RigController const&) = delete;
 
-  bool is_online() const { return rig_active_ && cached_state_.online(); }
-  int resolution() const { return rig_resolution_; }
-  TransceiverState const& cached_state() const { return cached_state_; }
-  TransceiverFactory const& factory() const { return factory_; }
+  void set_update_callback(std::function<void(RigState const&)> cb)
+  {
+    std::lock_guard<std::mutex> lk(cb_mu_);
+    on_update_ = std::move(cb);
+  }
 
-public Q_SLOTS:
+  void set_failure_callback(std::function<void(std::string const&)> cb)
+  {
+    std::lock_guard<std::mutex> lk(cb_mu_);
+    on_failure_ = std::move(cb);
+  }
+
+  bool is_online() const
+  {
+    std::lock_guard<std::mutex> lk(state_mu_);
+    return rig_active_ && cached_state_.online;
+  }
+
+  RigState cached_state() const
+  {
+    std::lock_guard<std::mutex> lk(state_mu_);
+    return cached_state_;
+  }
+
   bool open(bool force = false);
   void close();
 
   void set_frequency(Frequency f);
   void set_tx_frequency(Frequency f);
-  void set_mode(MODE m);
+  void set_mode(RigMode m);
   void set_ptt(bool on);
 
-Q_SIGNALS:
-  void rig_update(Transceiver::TransceiverState const& state);
-  void rig_failure(QString const& reason);
-  void rig_online_changed(bool online);
-  void rig_resolution_changed(int resolution);
-
-  // Internal cross-thread signals to Transceiver worker
-  void start_transceiver(unsigned sequence_number);
-  void set_transceiver(Transceiver::TransceiverState const& state, unsigned sequence_number);
-  void stop_transceiver();
-
-private Q_SLOTS:
-  void handle_transceiver_update(Transceiver::TransceiverState const& state, unsigned sequence_number);
-  void handle_transceiver_failure(QString const& reason);
-
 private:
-  void apply_configured_mode();
+  struct Command
+  {
+    enum class Kind { SetFreq, SetMode, SetPtt };
+    Kind kind;
+    Frequency freq {0};
+    RigMode mode {RigMode::UNK};
+    bool ptt {false};
+  };
+
+  void worker_loop(RigParams params, DataMode data_mode);
+  void emit_update(RigState const& st);
+  void emit_failure(std::string const& reason);
 
   EngineConfig const * config_;
-  QThread * worker_thread_;
-  TransceiverFactory factory_;
-  TransceiverFactory::ParameterPack active_params_;
-  TransceiverState cached_state_;
-  QVector<QMetaObject::Connection> rig_connections_;
-  int rig_resolution_ {0};
+  mutable std::mutex state_mu_;
+  RigParams active_params_;
+  RigState cached_state_;
   bool rig_active_ {false};
-  unsigned command_number_ {0};
+
+  std::mutex cb_mu_;
+  std::function<void(RigState const&)> on_update_;
+  std::function<void(std::string const&)> on_failure_;
+
+  std::mutex cmd_mu_;
+  std::condition_variable cmd_cv_;
+  std::deque<Command> cmd_queue_;
+  std::atomic<bool> stop_flag_ {false};
+  std::thread worker_;
 };
 
 } // namespace forkedjtx

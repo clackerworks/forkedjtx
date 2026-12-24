@@ -1,58 +1,43 @@
 #ifndef DETECTOR_HPP__
 #define DETECTOR_HPP__
-#include "Audio/AudioDevice.hpp"
-#include <QScopedArrayPointer>
 
-//
-// output device that distributes data in predefined chunks via a signal
-//
-// the underlying device for this abstraction is just the buffer that
-// stores samples throughout a receiving period
-//
+#include <cstdint>
+#include <functional>
+#include <memory>
+
+#include "Audio/AudioDevice.hpp"
+
+// Pure C++17 decimation detector feeding dec_data.d2 (zero Qt).
 class Detector : public AudioDevice
 {
-  Q_OBJECT;
-
 public:
-  //
-  // if the data buffer were not global storage and fixed size then we
-  // might want maximum size passed as constructor arguments
-  //
-  // we down sample by a factor of 4
-  //
-  // the samplesPerFFT argument is the number after down sampling
-  //
-  Detector (unsigned frameRate, double periodLengthInSeconds, unsigned downSampleFactor = 4u,
-            QObject * parent = 0);
+  Detector(unsigned frameRate, double periodLengthInSeconds, unsigned downSampleFactor = 4u);
 
-  void setTRPeriod(double p) {m_period=p;}
-  bool reset () override;
+  void setTRPeriod(double p) { m_period = p; }
+  void setBlockSize(unsigned n);
+  bool reset() override;
 
-  Q_SIGNAL void framesWritten (qint64) const;
-  Q_SLOT void setBlockSize (unsigned);
-
-protected:
-  qint64 readData (char * /* data */, qint64 /* maxSize */) override
+  void set_frames_written_callback(std::function<void(int64_t)> cb)
   {
-    return -1;			// we don't produce data
+    on_frames_written_ = std::move(cb);
   }
 
-  qint64 writeData (char const * data, qint64 maxSize) override;
+protected:
+  int64_t readData(char * /* data */, int64_t /* maxSize */) override { return -1; }
+  int64_t writeData(char const * data, int64_t maxSize) override;
 
 private:
-  void clear ();		// discard buffer contents
+  void clear();
 
   unsigned m_frameRate;
-  double   m_period;
+  double m_period;
   unsigned m_downSampleFactor;
-  qint32 m_samplesPerFFT;	// after any down sampling
-  static size_t const max_buffer_size {7 * 512};
-  QScopedArrayPointer<short> m_buffer; // de-interleaved sample buffer
-  // big enough for all the
-  // samples for one increment of
-  // data (a signals worth) at
-  // the input sample rate
-  unsigned m_bufferPos;
+  int32_t m_samplesPerFFT;
+  static constexpr size_t max_buffer_size = 7 * 512;
+  std::unique_ptr<short[]> m_buffer;
+  unsigned m_bufferPos {0};
+  unsigned m_mstr0 {999999u};
+  std::function<void(int64_t)> on_frames_written_;
 };
 
 #endif

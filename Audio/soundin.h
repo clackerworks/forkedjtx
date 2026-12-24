@@ -3,41 +3,41 @@
 #define SOUNDIN_H__
 
 #include <atomic>
+#include <functional>
+#include <string>
 #include <thread>
-#include <QByteArray>
-#include <QObject>
-#include <QPointer>
-#include <QString>
 
 #include "Audio/AudioDevice.hpp"
 
-// Direct Linux ALSA capture stream feeding an AudioDevice sink (zero QtMultimedia).
-class SoundInput : public QObject
+// Direct Linux ALSA capture stream feeding an AudioDevice sink (zero Qt).
+class SoundInput
 {
-  Q_OBJECT;
-
 public:
-  explicit SoundInput (QObject * parent = nullptr);
-  ~SoundInput () override;
+  SoundInput() = default;
+  ~SoundInput();
 
-  Q_SLOT void start (QString const& deviceName, int framesPerBuffer, AudioDevice * sink,
-                     unsigned downSampleFactor, AudioDevice::Channel = AudioDevice::Mono);
-  Q_SLOT void suspend ();
-  Q_SLOT void resume ();
-  Q_SLOT void stop ();
-  Q_SLOT void reset (bool report_dropped_frames);
+  SoundInput(SoundInput const&) = delete;
+  SoundInput& operator=(SoundInput const&) = delete;
 
-  Q_SIGNAL void error (QString message) const;
-  Q_SIGNAL void status (QString message) const;
+  void set_error_callback(std::function<void(std::string const&)> cb) { on_error_ = std::move(cb); }
+  void set_status_callback(std::function<void(std::string const&)> cb) { on_status_ = std::move(cb); }
+
+  void start(std::string const& deviceName, int framesPerBuffer, AudioDevice * sink,
+             unsigned downSampleFactor, AudioDevice::Channel = AudioDevice::Mono);
+  void suspend();
+  void resume();
+  void stop();
+  void reset(bool report_dropped_frames);
 
 private:
-  void capture_loop (QString device_name, unsigned sample_rate, unsigned channels);
-  void deliver_chunk (QByteArray const& chunk);
+  void capture_loop(std::string device_name, unsigned sample_rate, unsigned channels);
 
-  QPointer<AudioDevice> m_sink;
+  AudioDevice * m_sink {nullptr};
   std::atomic<bool> m_running {false};
   std::atomic<bool> m_suspended {false};
   std::thread m_thread;
+  std::function<void(std::string const&)> on_error_;
+  std::function<void(std::string const&)> on_status_;
 };
 
 #endif

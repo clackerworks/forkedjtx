@@ -1,145 +1,137 @@
 #include <csignal>
-#include <QCommandLineParser>
-#include <QCoreApplication>
-#include <QDir>
-#include <QSettings>
-#include <QTextStream>
+#include <cstdio>
+#include <cstdlib>
+#include <getopt.h>
+#include <iostream>
+#include <string>
 
-#include "DaemonServer.hpp"
-#include "EngineConfig.hpp"
-#include "ForkedJTXEngine.hpp"
-#include "Logger.hpp"
-#include "Radio.hpp"
-#include "Transceiver/Transceiver.hpp"
-#include "Transceiver/TransceiverFactory.hpp"
+#include "Engine/DaemonServer.hpp"
+#include "Engine/EngineConfig.hpp"
+#include "Engine/ForkedJTXEngine.hpp"
 
-static QCoreApplication * g_app = nullptr;
-static void handle_signal(int)
+
+namespace {
+
+forkedjtx::DaemonServer * g_daemon = nullptr;
+
+void handle_signal(int)
 {
-  if (g_app) QMetaObject::invokeMethod(g_app, "quit", Qt::QueuedConnection);
+  if (g_daemon) {
+    g_daemon->request_stop();
+  }
 }
 
-static void register_metatypes()
+void print_usage(char const * prog)
 {
-  Radio::register_types();
-  qRegisterMetaType<Transceiver::TransceiverState>("Transceiver::TransceiverState");
-  qRegisterMetaType<Transceiver::MODE>("Transceiver::MODE");
-  qRegisterMetaType<TransceiverFactory::DataBits>("TransceiverFactory::DataBits");
-  qRegisterMetaType<TransceiverFactory::StopBits>("TransceiverFactory::StopBits");
-  qRegisterMetaType<TransceiverFactory::Handshake>("TransceiverFactory::Handshake");
-  qRegisterMetaType<TransceiverFactory::PTTMethod>("TransceiverFactory::PTTMethod");
-  qRegisterMetaType<TransceiverFactory::TXAudioSource>("TransceiverFactory::TXAudioSource");
-  qRegisterMetaType<TransceiverFactory::SplitMode>("TransceiverFactory::SplitMode");
-  qRegisterMetaTypeStreamOperators<TransceiverFactory::DataBits>("TransceiverFactory::DataBits");
-  qRegisterMetaTypeStreamOperators<TransceiverFactory::StopBits>("TransceiverFactory::StopBits");
-  qRegisterMetaTypeStreamOperators<TransceiverFactory::Handshake>("TransceiverFactory::Handshake");
-  qRegisterMetaTypeStreamOperators<TransceiverFactory::PTTMethod>("TransceiverFactory::PTTMethod");
-  qRegisterMetaTypeStreamOperators<TransceiverFactory::TXAudioSource>("TransceiverFactory::TXAudioSource");
-  qRegisterMetaTypeStreamOperators<TransceiverFactory::SplitMode>("TransceiverFactory::SplitMode");
+  std::cout
+      << "Usage: " << prog << " [options]\n"
+      << "  -c, --config <path>   Path to INI settings file (default: ~/.config/WSJT-X.ini)\n"
+      << "      --socket <path>   UNIX domain socket path (default: /tmp/forkedjtxd.sock)\n"
+      << "  -m, --mode <mode>     Initial mode: FT8, FT4, or WSPR (default: FT8)\n"
+      << "  -d, --depth <1..3>    Decode depth 1=Fast 2=Normal 3=Deep (default: 3)\n"
+      << "  -f, --freq <hz>       Tune rig to frequency in Hz on startup\n"
+      << "      --jt9 <path>      Explicit path to jt9 decoder binary\n"
+      << "      --wsprd <path>    Explicit path to wsprd decoder binary\n"
+      << "      --no-rig          Disable Hamlib CAT rig control\n"
+      << "  -v, --version         Print version and exit\n"
+      << "  -h, --help            Show this help message\n";
 }
+
+} // namespace
 
 int main(int argc, char *argv[])
 {
-  QCoreApplication app(argc, argv);
-  g_app = &app;
-  std::signal(SIGINT, handle_signal);
-  std::signal(SIGTERM, handle_signal);
+  std::string cfg_path = forkedjtx::EngineConfig::default_ini_path();
+  std::string socket_path = "/tmp/forkedjtxd.sock";
+  std::string mode = "FT8";
+  int depth = 3;
+  uint64_t startup_freq = 0;
+  std::string jt9_path;
+  std::string wsprd_path;
+  bool no_rig = false;
 
-  app.setApplicationName(QStringLiteral("forkedjtxd"));
-  app.setApplicationVersion(QStringLiteral("0.5.0"));
-  register_metatypes();
+  static struct option long_opts[] = {
+    {"config",  required_argument, nullptr, 'c'},
+    {"socket",  required_argument, nullptr, 1001},
+    {"mode",    required_argument, nullptr, 'm'},
+    {"depth",   required_argument, nullptr, 'd'},
+    {"freq",    required_argument, nullptr, 'f'},
+    {"jt9",     required_argument, nullptr, 1002},
+    {"wsprd",   required_argument, nullptr, 1003},
+    {"no-rig",  no_argument,       nullptr, 1004},
+    {"version", no_argument,       nullptr, 'v'},
+    {"help",    no_argument,       nullptr, 'h'},
+    {nullptr,   0,                 nullptr, 0}
+  };
 
-  QCommandLineParser parser;
-  parser.setApplicationDescription(
-      QStringLiteral("Headless weak-signal digital-mode daemon (UNIX domain socket JSON-RPC + binary FFT waterfall)"));
-  parser.addHelpOption();
-  parser.addVersionOption();
-
-  QCommandLineOption sockOpt(QStringList() << "s" << "socket",
-      QStringLiteral("UNIX domain socket path (default: /tmp/forkedjtxd.sock)"),
-      QStringLiteral("path"), QStringLiteral("/tmp/forkedjtxd.sock"));
-  QCommandLineOption cfgOpt(QStringList() << "c" << "config",
-      QStringLiteral("INI config path"), QStringLiteral("path"),
-      QDir::homePath() + QStringLiteral("/.config/WSJT-X.ini"));
-  QCommandLineOption modeOpt(QStringList() << "m" << "mode",
-      QStringLiteral("Initial mode: FT8, FT4, or WSPR (default: FT8)"), QStringLiteral("mode"), QStringLiteral("FT8"));
-  QCommandLineOption depthOpt(QStringLiteral("depth"),
-      QStringLiteral("Decode depth: 1=Fast, 2=Normal, 3=Deep (default: 3)"), QStringLiteral("1-3"), QStringLiteral("3"));
-  QCommandLineOption freqOpt(QStringList() << "f" << "freq",
-      QStringLiteral("Initial dial frequency in Hz (optional)"), QStringLiteral("hz"));
-  QCommandLineOption jt9Opt(QStringLiteral("jt9"),
-      QStringLiteral("Path to jt9 decoder binary"), QStringLiteral("path"));
-  QCommandLineOption wsprdOpt(QStringLiteral("wsprd"),
-      QStringLiteral("Path to wsprd decoder binary"), QStringLiteral("path"));
-  QCommandLineOption noRigOpt(QStringLiteral("no-rig"),
-      QStringLiteral("Disable CAT rig control"));
-  QCommandLineOption noAutostartOpt(QStringLiteral("no-autostart"),
-      QStringLiteral("Start daemon without starting RX engine automatically"));
-  QCommandLineOption verboseOpt(QStringLiteral("verbose"),
-      QStringLiteral("Enable verbose Hamlib/CAT trace logging"));
-
-  parser.addOption(sockOpt);
-  parser.addOption(cfgOpt);
-  parser.addOption(modeOpt);
-  parser.addOption(depthOpt);
-  parser.addOption(freqOpt);
-  parser.addOption(jt9Opt);
-  parser.addOption(wsprdOpt);
-  parser.addOption(noRigOpt);
-  parser.addOption(noAutostartOpt);
-  parser.addOption(verboseOpt);
-  parser.process(app);
-
-  QTextStream err(stderr);
-  Logger::set_min_severity(parser.isSet(verboseOpt) ? Logger::Severity::trace : Logger::Severity::warning);
-
-  QSettings settings(parser.value(cfgOpt), QSettings::IniFormat);
-  forkedjtx::EngineConfig config(&settings);
-  config.load();
-
-  forkedjtx::ForkedJTXEngine engine(&config);
-  engine.set_mode_name(parser.value(modeOpt));
-  engine.set_decode_depth(parser.value(depthOpt).toInt());
-  if (parser.isSet(jt9Opt)) engine.set_jt9_path(parser.value(jt9Opt));
-  if (parser.isSet(wsprdOpt)) engine.set_wsprd_path(parser.value(wsprdOpt));
-  if (parser.isSet(noRigOpt)) engine.set_use_rig(false);
-
-  bool freq_applied = false;
-  QObject::connect(&engine, &forkedjtx::ForkedJTXEngine::rig_state_changed, &app, [&](Transceiver::TransceiverState const& st) {
-    if (st.online() && !freq_applied && parser.isSet(freqOpt)) {
-      freq_applied = true;
-      engine.set_dial_frequency(parser.value(freqOpt).toULongLong());
-    }
-  });
-  QObject::connect(&engine, &forkedjtx::ForkedJTXEngine::status_message, &app, [&](QString const& m) {
-    err << "[engine] " << m << Qt::endl;
-  });
-  QObject::connect(&engine, &forkedjtx::ForkedJTXEngine::error_occurred, &app, [&](QString const& e) {
-    err << "[error] " << e << Qt::endl;
-  });
-  QObject::connect(&engine, &forkedjtx::ForkedJTXEngine::decode_received, &app, [&](forkedjtx::DecodedMessage const& d) {
-    err << "[decode] " << d.raw << Qt::endl;
-  });
-
-  forkedjtx::DaemonServer daemon(&engine);
-  QObject::connect(&daemon, &forkedjtx::DaemonServer::log_message, &app, [&](QString const& m) {
-    err << "[daemon] " << m << Qt::endl;
-  });
-
-  if (!parser.isSet(noAutostartOpt)) {
-    if (!engine.start()) {
-      err << "[error] Engine autostart failed" << Qt::endl;
+  int opt;
+  while ((opt = ::getopt_long(argc, argv, "c:m:d:f:vh", long_opts, nullptr)) != -1) {
+    switch (opt) {
+    case 'c': cfg_path = optarg; break;
+    case 1001: socket_path = optarg; break;
+    case 'm': mode = optarg; break;
+    case 'd': depth = std::atoi(optarg); break;
+    case 'f': startup_freq = std::strtoull(optarg, nullptr, 10); break;
+    case 1002: jt9_path = optarg; break;
+    case 1003: wsprd_path = optarg; break;
+    case 1004: no_rig = true; break;
+    case 'v':
+      std::cout << "forkedjtxd 0.6.0 (zero-Qt Linux headless daemon)\n";
+      return 0;
+    case 'h':
+      print_usage(argv[0]);
+      return 0;
+    default:
+      print_usage(argv[0]);
       return 1;
     }
   }
 
-  if (!daemon.listen(parser.value(sockOpt))) {
+  ::signal(SIGPIPE, SIG_IGN);
+
+  forkedjtx::EngineConfig config(cfg_path);
+  config.load();
+
+  forkedjtx::ForkedJTXEngine engine(&config);
+  engine.set_mode_name(mode);
+  engine.set_decode_depth(depth);
+  engine.set_use_rig(!no_rig);
+  if (!jt9_path.empty()) engine.set_jt9_path(jt9_path);
+  if (!wsprd_path.empty()) engine.set_wsprd_path(wsprd_path);
+
+  forkedjtx::DaemonServer daemon(&engine);
+  daemon.set_log_callback([](std::string const& msg) {
+    if (msg.rfind("[", 0) == 0) {
+      std::cout << msg << std::endl;
+    } else {
+      std::cout << "[daemon] " << msg << std::endl;
+    }
+  });
+
+  // Start engine before binding socket so clients connecting immediately see a ready daemon
+  if (!engine.start()) {
+    std::cerr << "Failed to start ForkedJTXEngine." << std::endl;
+    return 1;
+  }
+  if (startup_freq > 0) {
+    engine.set_dial_frequency(startup_freq);
+  }
+  if (!daemon.listen(socket_path)) {
     engine.stop();
     return 1;
   }
 
-  int rc = app.exec();
+  g_daemon = &daemon;
+  struct sigaction sa {};
+  sa.sa_handler = handle_signal;
+  ::sigaction(SIGINT, &sa, nullptr);
+  ::sigaction(SIGTERM, &sa, nullptr);
+
+  daemon.run();
+
+  g_daemon = nullptr;
   daemon.close();
   engine.stop();
-  return rc;
+  std::cout << "[engine] Stopped" << std::endl;
+  return 0;
 }

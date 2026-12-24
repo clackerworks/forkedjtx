@@ -1,175 +1,137 @@
+#include <atomic>
+#include <chrono>
 #include <csignal>
-#include "Logger.hpp" 
-#include <QCoreApplication>
-#include <QCommandLineParser>
-#include <QDir>
-#include <QJsonDocument>
-#include <QSettings>
-#include <QTextStream>
-#include <QTimer>
+#include <cstdio>
+#include <cstdlib>
+#include <getopt.h>
+#include <iostream>
+#include <string>
+#include <thread>
 
-#include "EngineConfig.hpp"
-#include "ForkedJTXEngine.hpp"
-#include "Radio.hpp"
-#include "Transceiver/Transceiver.hpp"
-#include "Transceiver/TransceiverFactory.hpp"
+#include "Engine/EngineConfig.hpp"
+#include "Engine/ForkedJTXEngine.hpp"
 
-static QCoreApplication * g_app = nullptr;
-static void handle_sigint(int)
+
+namespace {
+
+std::atomic<bool> g_stop {false};
+
+void handle_signal(int)
 {
-  if (g_app) QMetaObject::invokeMethod(g_app, "quit", Qt::QueuedConnection);
+  g_stop.store(true);
 }
 
-static void register_metatypes()
+void print_usage(char const * prog)
 {
-  Radio::register_types();
-  qRegisterMetaType<Transceiver::TransceiverState>("Transceiver::TransceiverState");
-  qRegisterMetaType<Transceiver::MODE>("Transceiver::MODE");
-  qRegisterMetaType<TransceiverFactory::DataBits>("TransceiverFactory::DataBits");
-  qRegisterMetaType<TransceiverFactory::StopBits>("TransceiverFactory::StopBits");
-  qRegisterMetaType<TransceiverFactory::Handshake>("TransceiverFactory::Handshake");
-  qRegisterMetaType<TransceiverFactory::PTTMethod>("TransceiverFactory::PTTMethod");
-  qRegisterMetaType<TransceiverFactory::TXAudioSource>("TransceiverFactory::TXAudioSource");
-  qRegisterMetaType<TransceiverFactory::SplitMode>("TransceiverFactory::SplitMode");
-  qRegisterMetaTypeStreamOperators<TransceiverFactory::DataBits>("TransceiverFactory::DataBits");
-  qRegisterMetaTypeStreamOperators<TransceiverFactory::StopBits>("TransceiverFactory::StopBits");
-  qRegisterMetaTypeStreamOperators<TransceiverFactory::Handshake>("TransceiverFactory::Handshake");
-  qRegisterMetaTypeStreamOperators<TransceiverFactory::PTTMethod>("TransceiverFactory::PTTMethod");
-  qRegisterMetaTypeStreamOperators<TransceiverFactory::TXAudioSource>("TransceiverFactory::TXAudioSource");
-  qRegisterMetaTypeStreamOperators<TransceiverFactory::SplitMode>("TransceiverFactory::SplitMode");
+  std::cout
+      << "Usage: " << prog << " [options]\n"
+      << "  -c, --config <path>     Path to INI settings file (default: ~/.config/WSJT-X.ini)\n"
+      << "  -m, --mode <mode>       Mode: FT8, FT4, or WSPR (default: FT8)\n"
+      << "  -d, --depth <1..3>      Decode depth (default: 3)\n"
+      << "  -f, --freq <hz>         Tune rig to frequency in Hz\n"
+      << "  -t, --duration <sec>    Run for N seconds then exit (0 = run until Ctrl-C)\n"
+      << "      --jt9 <path>        Explicit path to jt9 binary\n"
+      << "      --wsprd <path>      Explicit path to wsprd binary\n"
+      << "      --no-rig            Disable Hamlib CAT rig control\n"
+      << "      --json              Output decodes as newline-delimited JSON\n"
+      << "  -h, --help              Show this help message\n";
 }
+
+} // namespace
 
 int main(int argc, char *argv[])
 {
-  QCoreApplication app(argc, argv);
-  g_app = &app;
-  std::signal(SIGINT, handle_sigint);
-  std::signal(SIGTERM, handle_sigint);
+  std::string cfg_path = forkedjtx::EngineConfig::default_ini_path();
+  std::string mode = "FT8";
+  int depth = 3;
+  uint64_t freq = 0;
+  int duration = 0;
+  std::string jt9_path;
+  std::string wsprd_path;
+  bool no_rig = false;
+  bool json_out = false;
 
-  app.setApplicationName(QStringLiteral("forkedjtx-rx"));
-  app.setApplicationVersion(QStringLiteral("0.2.0"));
-  register_metatypes();
+  static struct option long_opts[] = {
+    {"config",   required_argument, nullptr, 'c'},
+    {"mode",     required_argument, nullptr, 'm'},
+    {"depth",    required_argument, nullptr, 'd'},
+    {"freq",     required_argument, nullptr, 'f'},
+    {"duration", required_argument, nullptr, 't'},
+    {"jt9",      required_argument, nullptr, 1001},
+    {"wsprd",    required_argument, nullptr, 1002},
+    {"no-rig",   no_argument,       nullptr, 1003},
+    {"json",     no_argument,       nullptr, 1004},
+    {"help",     no_argument,       nullptr, 'h'},
+    {nullptr,    0,                 nullptr, 0}
+  };
 
-  QCommandLineParser parser;
-  parser.setApplicationDescription(QStringLiteral("Headless FT8/FT4 receiver/decoder powered by ForkedJTXEngine"));
-  parser.addHelpOption();
-  parser.addVersionOption();
+  int opt;
+  while ((opt = ::getopt_long(argc, argv, "c:m:d:f:t:h", long_opts, nullptr)) != -1) {
+    switch (opt) {
+    case 'c': cfg_path = optarg; break;
+    case 'm': mode = optarg; break;
+    case 'd': depth = std::atoi(optarg); break;
+    case 'f': freq = std::strtoull(optarg, nullptr, 10); break;
+    case 't': duration = std::atoi(optarg); break;
+    case 1001: jt9_path = optarg; break;
+    case 1002: wsprd_path = optarg; break;
+    case 1003: no_rig = true; break;
+    case 1004: json_out = true; break;
+    case 'h': print_usage(argv[0]); return 0;
+    default: print_usage(argv[0]); return 1;
+    }
+  }
 
-  QCommandLineOption cfgOpt(QStringList() << "c" << "config",
-      QStringLiteral("INI config path"), QStringLiteral("path"),
-      QDir::homePath() + QStringLiteral("/.config/WSJT-X.ini"));
-  QCommandLineOption modeOpt(QStringList() << "m" << "mode",
-      QStringLiteral("Mode: FT8, FT4, or WSPR (default: FT8)"), QStringLiteral("mode"), QStringLiteral("FT8"));
-  QCommandLineOption depthOpt(QStringLiteral("depth"),
-      QStringLiteral("Decode depth: 1=Fast, 2=Normal, 3=Deep (default: 3)"), QStringLiteral("1-3"), QStringLiteral("3"));
-  QCommandLineOption jt9Opt(QStringLiteral("jt9"),
-      QStringLiteral("Path to jt9 decoder binary"), QStringLiteral("path"));
-  QCommandLineOption wsprdOpt(QStringLiteral("wsprd"),
-      QStringLiteral("Path to wsprd decoder binary"), QStringLiteral("path"));
-  QCommandLineOption freqOpt(QStringList() << "f" << "freq",
-      QStringLiteral("Dial frequency in Hz (optional; leaves rig as-is if omitted)"), QStringLiteral("hz"));
-  QCommandLineOption durationOpt(QStringList() << "d" << "duration",
-      QStringLiteral("Run for N seconds then exit (0 = run until Ctrl-C)"), QStringLiteral("seconds"), QStringLiteral("0"));
-  QCommandLineOption jsonOpt(QStringLiteral("json"),
-      QStringLiteral("Emit newline-delimited JSON events"));
-  QCommandLineOption verboseOpt(QStringLiteral("verbose"), QStringLiteral("Enable verbose Hamlib/Boost trace logging"));
-  QCommandLineOption noRigOpt(QStringLiteral("no-rig"),
-      QStringLiteral("Disable CAT rig control (audio capture + decode only)"));
+  ::signal(SIGPIPE, SIG_IGN);
+  struct sigaction sa {};
+  sa.sa_handler = handle_signal;
+  ::sigaction(SIGINT, &sa, nullptr);
+  ::sigaction(SIGTERM, &sa, nullptr);
 
-  parser.addOption(cfgOpt);
-  parser.addOption(modeOpt);
-  parser.addOption(depthOpt);
-  parser.addOption(jt9Opt);
-  parser.addOption(wsprdOpt);
-  parser.addOption(freqOpt);
-  parser.addOption(durationOpt);
-  parser.addOption(jsonOpt);
-  parser.addOption(verboseOpt);
-  parser.addOption(noRigOpt);
-  parser.process(app);
-
-  QTextStream out(stdout);
-  QTextStream err(stderr);
-  bool json_mode = parser.isSet(jsonOpt);
-  Logger::set_min_severity(parser.isSet(verboseOpt) ? Logger::Severity::trace : Logger::Severity::warning);
-
-  QSettings settings(parser.value(cfgOpt), QSettings::IniFormat);
-  forkedjtx::EngineConfig config(&settings);
+  forkedjtx::EngineConfig config(cfg_path);
   config.load();
 
   forkedjtx::ForkedJTXEngine engine(&config);
-  engine.set_mode_name(parser.value(modeOpt));
-  engine.set_decode_depth(parser.value(depthOpt).toInt());
-  if (parser.isSet(jt9Opt)) engine.set_jt9_path(parser.value(jt9Opt));
-  if (parser.isSet(wsprdOpt)) engine.set_wsprd_path(parser.value(wsprdOpt));
-  if (parser.isSet(noRigOpt)) engine.set_use_rig(false);
+  engine.set_mode_name(mode);
+  engine.set_decode_depth(depth);
+  engine.set_use_rig(!no_rig);
+  if (!jt9_path.empty()) engine.set_jt9_path(jt9_path);
+  if (!wsprd_path.empty()) engine.set_wsprd_path(wsprd_path);
 
-  QObject::connect(&engine, &forkedjtx::ForkedJTXEngine::status_message, &app, [&](QString const& m) {
-    err << "[status] " << m << Qt::endl;
+  engine.set_status_callback([](std::string const& s) {
+    std::cerr << "[status] " << s << std::endl;
   });
-  QObject::connect(&engine, &forkedjtx::ForkedJTXEngine::error_occurred, &app, [&](QString const& e) {
-    err << "[error] " << e << Qt::endl;
+  engine.set_error_callback([](std::string const& e) {
+    std::cerr << "[error] " << e << std::endl;
   });
-
-  bool freq_applied = false;
-  QObject::connect(&engine, &forkedjtx::ForkedJTXEngine::rig_state_changed, &app, [&](Transceiver::TransceiverState const& st) {
-    if (st.online() && !freq_applied && parser.isSet(freqOpt)) {
-      freq_applied = true;
-      engine.set_dial_frequency(parser.value(freqOpt).toULongLong());
-    }
-    if (json_mode) {
-      QJsonObject ev {
-        {QStringLiteral("event"), QStringLiteral("rig_state")},
-        {QStringLiteral("online"), st.online()},
-        {QStringLiteral("freq_hz"), static_cast<qint64>(st.frequency())},
-        {QStringLiteral("ptt"), st.ptt()}
-      };
-      out << QString::fromUtf8(QJsonDocument(ev).toJson(QJsonDocument::Compact)) << Qt::endl;
+  engine.set_decode_callback([json_out](forkedjtx::DecodedMessage const& m) {
+    if (json_out) {
+      std::cout << m.to_json().dump() << std::endl;
     } else {
-      err << "[rig] online=" << st.online() << " freq=" << st.frequency() << " ptt=" << st.ptt() << Qt::endl;
+      char buf[256];
+      std::snprintf(buf, sizeof(buf), "%s %3d %+4.1f %4d  %s",
+                    m.utc.c_str(), m.snr, m.dt, m.freq_hz, m.message.c_str());
+      std::cout << buf << std::endl;
     }
   });
-
-  int level_tick = 0;
-  QObject::connect(&engine, &forkedjtx::ForkedJTXEngine::rx_level_changed, &app, [&](double db) {
-    if ((++level_tick == 1 || level_tick % 10 == 0) && !json_mode) {
-      err << "[rx] level=" << QString::number(db, 'f', 1) << " dB" << Qt::endl;
-    }
-  });
-
-  QObject::connect(&engine, &forkedjtx::ForkedJTXEngine::decode_received, &app, [&](forkedjtx::DecodedMessage const& msg) {
-    if (json_mode) {
-      QJsonObject ev = msg.to_json();
-      ev.insert(QStringLiteral("event"), QStringLiteral("decode"));
-      out << QString::fromUtf8(QJsonDocument(ev).toJson(QJsonDocument::Compact)) << Qt::endl;
-    } else {
-      out << msg.raw << Qt::endl;
-    }
-    out.flush();
-  });
-
-  QObject::connect(&engine, &forkedjtx::ForkedJTXEngine::decode_cycle_finished, &app, [&](int total) {
-    if (json_mode) {
-      QJsonObject ev {
-        {QStringLiteral("event"), QStringLiteral("decode_finished")},
-        {QStringLiteral("total_in_period"), total}
-      };
-      out << QString::fromUtf8(QJsonDocument(ev).toJson(QJsonDocument::Compact)) << Qt::endl;
-    } else {
-      err << "[decode] cycle finished (total in period: " << total << ")" << Qt::endl;
-    }
-  });
-
-  int dur = parser.value(durationOpt).toInt();
-  if (dur > 0) {
-    QTimer::singleShot(dur * 1000, &app, &QCoreApplication::quit);
-  }
 
   if (!engine.start()) {
     return 1;
   }
+  if (freq > 0) {
+    engine.set_dial_frequency(freq);
+  }
 
-  int rc = app.exec();
+  auto start_tp = std::chrono::steady_clock::now();
+  while (!g_stop.load()) {
+    if (duration > 0) {
+      auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+          std::chrono::steady_clock::now() - start_tp).count();
+      if (elapsed >= duration) break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+
   engine.stop();
-  return rc;
+  return 0;
 }

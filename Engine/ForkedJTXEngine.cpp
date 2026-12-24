@@ -1,85 +1,197 @@
 #include "ForkedJTXEngine.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
-#include <fftw3.h>
-#include <QCoreApplication>
-#include <QDateTime>
-#include <QDir>
-#include <QFile>
-#include <QFileInfo>
-#include <QProcessEnvironment>
-#include <QRegularExpression>
-#include <QStandardPaths>
-#include <QThread>
-#include <QtEndian>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 
-#include "Decoder/decodedtext.h"
+#include <fcntl.h>
+#include <fftw3.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 extern dec_data_t dec_data;
 
 namespace forkedjtx {
 
-QJsonObject DecodedMessage::to_json() const
+namespace {
+
+int64_t now_utc_ms()
 {
-  QJsonObject o {
-    {QStringLiteral("utc"), utc},
-    {QStringLiteral("snr"), snr},
-    {QStringLiteral("dt"), dt},
-    {QStringLiteral("freq_hz"), freq_hz},
-    {QStringLiteral("mode"), mode},
-    {QStringLiteral("message"), message},
-    {QStringLiteral("dial_freq_hz"), static_cast<qint64>(dial_freq_hz)},
-    {QStringLiteral("is_cq"), is_cq},
-    {QStringLiteral("raw"), raw}
-  };
-  if (mode == QLatin1String("WSPR")) {
-    o.insert(QStringLiteral("rf_freq_mhz"), rf_freq_mhz);
-    o.insert(QStringLiteral("drift"), drift);
-    o.insert(QStringLiteral("callsign"), callsign);
-    o.insert(QStringLiteral("grid"), grid);
-    o.insert(QStringLiteral("power_dbm"), power_dbm);
+  using namespace std::chrono;
+  return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+
+struct tm utc_tm_from_ms(int64_t ms)
+{
+  std::time_t secs = static_cast<std::time_t>(ms / 1000LL);
+  struct tm out {};
+  gmtime_r(&secs, &out);
+  return out;
+}
+
+std::string executable_dir()
+{
+  char buf[4096];
+  ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+  if (n <= 0) return ".";
+  buf[n] = '\0';
+  return std::filesystem::path(buf).parent_path().string();
+}
+
+bool is_executable_file(std::string const& path)
+{
+  if (path.empty()) return false;
+  struct stat st {};
+  return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && (::access(path.c_str(), X_OK) == 0);
+}
+
+std::vector<std::string> split_ws(std::string const& s)
+{
+  std::vector<std::string> out;
+  std::istringstream iss(s);
+  std::string tok;
+  while (iss >> tok) out.push_back(tok);
+  return out;
+}
+
+void write_le16(char * p, uint16_t v)
+{
+  p[0] = static_cast<char>(v & 0xFFu);
+  p[1] = static_cast<char>((v >> 8) & 0xFFu);
+}
+
+void write_le32(char * p, uint32_t v)
+{
+  p[0] = static_cast<char>(v & 0xFFu);
+  p[1] = static_cast<char>((v >> 8) & 0xFFu);
+  p[2] = static_cast<char>((v >> 16) & 0xFFu);
+  p[3] = static_cast<char>((v >> 24) & 0xFFu);
+}
+
+bool parse_jt9_decode_line(std::string const& line, DecodedMessage & msg)
+{
+  // Format: "HHMMSS SNR DT FREQ MODE MESSAGE..."
+  // e.g.:   "164415 -13  0.1  598 ~  CQ N6BCC CM97"
+  std::istringstream iss(line);
+  std::string utc, snr_s, dt_s, freq_s, mode_ch;
+  if (!(iss >> utc >> snr_s >> dt_s >> freq_s >> mode_ch)) return false;
+
+  char * e1 = nullptr;
+  char * e2 = nullptr;
+  char * e3 = nullptr;
+  long snr = std::strtol(snr_s.c_str(), &e1, 10);
+  double dt = std::strtod(dt_s.c_str(), &e2);
+  long freq = std::strtol(freq_s.c_str(), &e3, 10);
+  if (!e1 || *e1 != '\0' || !e2 || *e2 != '\0' || !e3 || *e3 != '\0') return false;
+
+  std::string rest;
+  std::getline(iss, rest);
+  rest = IniFile::trim(rest);
+
+  msg.raw = line;
+  msg.utc = utc;
+  msg.snr = static_cast<int>(snr);
+  msg.dt = std::round(dt * 10.0) / 10.0;
+  msg.freq_hz = static_cast<int>(freq);
+  msg.message = rest;
+  msg.is_cq = (rest.rfind("CQ ", 0) == 0 || rest.rfind("CQDX ", 0) == 0 ||
+               rest.rfind("DE ", 0) == 0 || rest.rfind("QRZ ", 0) == 0);
+  return true;
+}
+
+} // namespace
+
+JsonValue DecodedMessage::to_json() const
+{
+  JsonValue o = JsonValue::object();
+  o.set("utc", utc);
+  o.set("snr", snr);
+  o.set("dt", dt);
+  o.set("freq_hz", freq_hz);
+  o.set("mode", mode);
+  o.set("message", message);
+  o.set("dial_freq_hz", static_cast<int64_t>(dial_freq_hz));
+  o.set("is_cq", is_cq);
+  o.set("raw", raw);
+  if (mode == "WSPR") {
+    o.set("rf_freq_mhz", rf_freq_mhz);
+    o.set("drift", drift);
+    o.set("callsign", callsign);
+    o.set("grid", grid);
+    o.set("power_dbm", power_dbm);
   }
   return o;
 }
 
-ForkedJTXEngine::ForkedJTXEngine(EngineConfig * config, QObject * parent)
-  : QObject(parent)
-  , config_(config)
-  , rig_(config, this)
-  , sound_in_(this)
-  , detector_(12000u, 15.0, 4u, this)
-  , tone_gen_(48000u, this)
+ForkedJTXEngine::ForkedJTXEngine(EngineConfig * config)
+  : config_(config)
+  , rig_(config)
+  , detector_(12000u, 15.0, 4u)
+  , tone_gen_(48000u)
 {
-  shm_key_ = QStringLiteral("forkedjtx_%1").arg(QCoreApplication::applicationPid());
-  data_dir_ = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-              + QStringLiteral("/forkedjtx");
+  pid_t mypid = ::getpid();
+  shm_key_ = "forkedjtx_" + std::to_string(mypid);
+  temp_dir_ = "/tmp/forkedjtx_" + std::to_string(mypid);
+  std::error_code ec;
+  std::filesystem::create_directories(temp_dir_, ec);
+
+  char const * xdg = std::getenv("XDG_DATA_HOME");
+  char const * home = std::getenv("HOME");
+  if (xdg && *xdg) {
+    data_dir_ = std::string(xdg) + "/forkedjtx";
+  } else {
+    data_dir_ = (home ? std::string(home) : std::string(".")) + "/.local/share/forkedjtx";
+  }
 
   init_spectrum_fft();
 
-  connect(&detector_, &Detector::framesWritten, this, &ForkedJTXEngine::on_frames_written);
-  connect(&sound_in_, &SoundInput::error, this, &ForkedJTXEngine::error_occurred);
-  connect(&sound_in_, &SoundInput::status, this, &ForkedJTXEngine::status_message);
-  connect(&sound_out_, &SoundOutput::error, this, &ForkedJTXEngine::error_occurred);
-
-  connect(&proc_jt9_, &QProcess::readyReadStandardOutput, this, &ForkedJTXEngine::on_jt9_stdout);
-  connect(&proc_jt9_, &QProcess::readyReadStandardError, this, &ForkedJTXEngine::on_jt9_stderr);
-  connect(&proc_jt9_, static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
-          this, &ForkedJTXEngine::on_jt9_finished);
-
-  connect(&proc_wsprd_, &QProcess::readyReadStandardOutput, this, &ForkedJTXEngine::on_wsprd_stdout);
-  connect(&proc_wsprd_, &QProcess::readyReadStandardError, this, &ForkedJTXEngine::on_wsprd_stderr);
-  connect(&proc_wsprd_, static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
-          this, &ForkedJTXEngine::on_wsprd_finished);
-
-  connect(&rig_, &RigController::rig_update, this, &ForkedJTXEngine::on_rig_update);
-  connect(&rig_, &RigController::rig_failure, this, &ForkedJTXEngine::on_rig_failure);
+  detector_.set_frames_written_callback([this](int64_t kin) { on_frames_written(kin); });
+  sound_in_.set_error_callback([this](std::string const& e) { emit_error(e); });
+  sound_in_.set_status_callback([this](std::string const& s) { emit_status(s); });
+  sound_out_.set_error_callback([this](std::string const& e) { emit_error(e); });
+  rig_.set_update_callback([this](RigState const& st) { on_rig_update(st); });
+  rig_.set_failure_callback([this](std::string const& r) { on_rig_failure(r); });
 }
 
 ForkedJTXEngine::~ForkedJTXEngine()
 {
   stop();
   destroy_spectrum_fft();
+  if (!temp_dir_.empty()) {
+    std::error_code ec;
+    std::filesystem::remove_all(temp_dir_, ec);
+  }
+}
+
+void ForkedJTXEngine::emit_status(std::string const& msg)
+{
+  std::function<void(std::string const&)> cb;
+  {
+    std::lock_guard<std::mutex> lk(cb_mu_);
+    cb = on_status_;
+  }
+  if (cb) cb(msg);
+}
+
+void ForkedJTXEngine::emit_error(std::string const& err)
+{
+  std::function<void(std::string const&)> cb;
+  {
+    std::lock_guard<std::mutex> lk(cb_mu_);
+    cb = on_error_;
+  }
+  if (cb) cb(err);
 }
 
 void ForkedJTXEngine::init_spectrum_fft()
@@ -116,8 +228,7 @@ void ForkedJTXEngine::compute_spectrum(int kin)
   constexpr float kNorm = 2.0f / static_cast<float>(kSpectrumFftSize);
   constexpr float kDfHz = 12000.0f / static_cast<float>(kSpectrumFftSize);
 
-  QByteArray bins(kSpectrumBins, '\0');
-  auto * out = reinterpret_cast<quint8 *>(bins.data());
+  std::vector<uint8_t> bins(kSpectrumBins, 0);
   for (int b = 0; b < kSpectrumBins; ++b) {
     float re = fft_out_[b][0] * kNorm;
     float im = fft_out_[b][1] * kNorm;
@@ -125,187 +236,372 @@ void ForkedJTXEngine::compute_spectrum(int kin)
     float db = (pwr > 1.0e-6f) ? (10.0f * std::log10(pwr)) : 0.0f;
     float norm = (db - kMinDb) / (kMaxDb - kMinDb);
     int v = static_cast<int>(std::lround(norm * 255.0f));
-    out[b] = static_cast<quint8>(qBound(0, v, 255));
+    bins[b] = static_cast<uint8_t>(std::clamp(v, 0, 255));
   }
-  Q_EMIT spectrum_frame(bins, kDfHz, kMinDb, kMaxDb);
+
+  std::function<void(std::vector<uint8_t> const&, float, float, float)> cb;
+  {
+    std::lock_guard<std::mutex> lk(cb_mu_);
+    cb = on_spectrum_;
+  }
+  if (cb) cb(bins, kDfHz, kMinDb, kMaxDb);
 }
 
-void ForkedJTXEngine::set_mode_name(QString const& mode)
+std::string ForkedJTXEngine::mode_name() const
 {
-  auto m = mode.trimmed().toUpper();
-  if (m == QLatin1String("FT4")) {
-    mode_name_ = QStringLiteral("FT4");
-    tr_period_ = 7.5;
-    samples_per_fft_ = 3456;
-  } else if (m == QLatin1String("WSPR")) {
-    mode_name_ = QStringLiteral("WSPR");
-    tr_period_ = 120.0;
-    samples_per_fft_ = 3456;
+  std::lock_guard<std::mutex> lk(state_mu_);
+  return mode_name_;
+}
+
+RigState ForkedJTXEngine::last_rig_state() const
+{
+  std::lock_guard<std::mutex> lk(state_mu_);
+  return last_rig_state_;
+}
+
+std::vector<std::string> ForkedJTXEngine::cached_audio_inputs() const
+{
+  std::lock_guard<std::mutex> lk(state_mu_);
+  return cached_audio_inputs_;
+}
+
+std::vector<std::string> ForkedJTXEngine::cached_audio_outputs() const
+{
+  std::lock_guard<std::mutex> lk(state_mu_);
+  return cached_audio_outputs_;
+}
+
+void ForkedJTXEngine::set_mode_name(std::string const& mode)
+{
+  auto m = IniFile::to_upper(IniFile::trim(mode));
+  std::string normalized;
+  double period = 15.0;
+  if (m == "FT4") {
+    normalized = "FT4";
+    period = 7.5;
+  } else if (m == "WSPR") {
+    normalized = "WSPR";
+    period = 120.0;
   } else {
-    mode_name_ = QStringLiteral("FT8");
-    tr_period_ = 15.0;
+    normalized = "FT8";
+    period = 15.0;
+  }
+
+  {
+    std::lock_guard<std::mutex> lk(state_mu_);
+    mode_name_ = normalized;
     samples_per_fft_ = 3456;
   }
-  has_pending_decode_ = false;
-  last_wspr_slot_ = -1;
-  detector_.setTRPeriod(tr_period_);
-  detector_.setBlockSize(samples_per_fft_);
-  if (running_) {
+  tr_period_.store(period);
+  {
+    std::lock_guard<std::mutex> lk(decode_mu_);
+    has_pending_decode_ = false;
+  }
+  {
+    std::lock_guard<std::mutex> lk(wspr_mu_);
+    last_wspr_slot_ = -1;
+  }
+  detector_.setTRPeriod(period);
+  detector_.setBlockSize(3456);
+  if (running_.load()) {
     detector_.reset();
-    Q_EMIT status_message(QStringLiteral("Mode changed to %1 (period=%2 s)")
-                              .arg(mode_name_).arg(tr_period_, 0, 'f', 1));
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "Mode changed to %s (period=%.1f s)", normalized.c_str(), period);
+    emit_status(buf);
   }
 }
 
 void ForkedJTXEngine::set_decode_depth(int depth)
 {
-  decode_depth_ = qBound(1, depth, 3);
+  decode_depth_.store(std::clamp(depth, 1, 3));
 }
 
 void ForkedJTXEngine::set_rx_tx_freq(int rx_hz, int tx_hz)
 {
-  rx_freq_hz_ = rx_hz;
-  tx_freq_hz_ = tx_hz;
+  rx_freq_hz_.store(rx_hz);
+  tx_freq_hz_.store(tx_hz);
 }
 
 void ForkedJTXEngine::set_decode_band_limits(int low_hz, int high_hz)
 {
+  std::lock_guard<std::mutex> lk(state_mu_);
   nfa_ = low_hz;
   nfb_ = high_hz;
 }
 
-QString ForkedJTXEngine::find_jt9_binary() const
+std::string ForkedJTXEngine::find_jt9_binary() const
 {
-  if (!jt9_path_.isEmpty() && QFileInfo::exists(jt9_path_)) {
-    return jt9_path_;
-  }
-  QStringList candidates {
-    QCoreApplication::applicationDirPath() + QStringLiteral("/jt9"),
-    QStringLiteral("/usr/local/bin/jt9"),
-    QDir::homePath() + QStringLiteral("/src/wsjtx-git/build/jt9"),
-    QDir::homePath() + QStringLiteral("/src/ws-3.2.0/build/jt9"),
-    QStringLiteral("/usr/bin/jt9")
+  if (!jt9_path_.empty() && is_executable_file(jt9_path_)) return jt9_path_;
+  std::string dir = executable_dir();
+  std::vector<std::string> candidates {
+    dir + "/jt9",
+    "/usr/local/bin/jt9",
+    "/usr/bin/jt9"
   };
   for (auto const& c : candidates) {
-    if (QFileInfo(c).isExecutable()) {
-      return c;
-    }
+    if (is_executable_file(c)) return c;
   }
-  return QString();
+  return {};
 }
 
-QString ForkedJTXEngine::find_wsprd_binary() const
+std::string ForkedJTXEngine::find_wsprd_binary() const
 {
-  if (!wsprd_path_.isEmpty() && QFileInfo::exists(wsprd_path_)) {
-    return wsprd_path_;
-  }
-  QStringList candidates {
-    QCoreApplication::applicationDirPath() + QStringLiteral("/wsprd"),
-    QStringLiteral("/usr/local/bin/wsprd"),
-    QDir::homePath() + QStringLiteral("/src/wsjtx-git/build/wsprd"),
-    QDir::homePath() + QStringLiteral("/src/ws-3.2.0/build/wsprd"),
-    QStringLiteral("/usr/bin/wsprd")
+  if (!wsprd_path_.empty() && is_executable_file(wsprd_path_)) return wsprd_path_;
+  std::string dir = executable_dir();
+  std::vector<std::string> candidates {
+    dir + "/wsprd",
+    "/usr/local/bin/wsprd",
+    "/usr/bin/wsprd"
   };
   for (auto const& c : candidates) {
-    if (QFileInfo(c).isExecutable()) {
-      return c;
+    if (is_executable_file(c)) return c;
+  }
+  return {};
+}
+
+bool ForkedJTXEngine::spawn_child(ChildProcess & proc, std::string const& exe,
+                                  std::vector<std::string> const& args,
+                                  bool set_omp_stacksize,
+                                  std::function<void(std::string const&)> on_stdout_line,
+                                  std::function<void(std::string const&)> on_stderr_line,
+                                  std::function<void(int)> on_exit)
+{
+  stop_child(proc, 500);
+
+  int out_pipe[2] {-1, -1};
+  int err_pipe[2] {-1, -1};
+  if (::pipe(out_pipe) != 0) return false;
+  if (::pipe(err_pipe) != 0) {
+    ::close(out_pipe[0]); ::close(out_pipe[1]);
+    return false;
+  }
+
+  std::vector<char *> argv;
+  argv.reserve(args.size() + 2);
+  argv.push_back(const_cast<char *>(exe.c_str()));
+  for (auto const& a : args) argv.push_back(const_cast<char *>(a.c_str()));
+  argv.push_back(nullptr);
+
+  pid_t pid = ::fork();
+  if (pid < 0) {
+    ::close(out_pipe[0]); ::close(out_pipe[1]);
+    ::close(err_pipe[0]); ::close(err_pipe[1]);
+    return false;
+  }
+  if (pid == 0) {
+    // Child process
+    ::dup2(out_pipe[1], STDOUT_FILENO);
+    ::dup2(err_pipe[1], STDERR_FILENO);
+    ::close(out_pipe[0]); ::close(out_pipe[1]);
+    ::close(err_pipe[0]); ::close(err_pipe[1]);
+    if (set_omp_stacksize) {
+      ::setenv("OMP_STACKSIZE", "4M", 1);
+    }
+    ::execvp(exe.c_str(), argv.data());
+    ::_exit(127);
+  }
+
+  // Parent process
+  ::close(out_pipe[1]);
+  ::close(err_pipe[1]);
+  ::fcntl(out_pipe[0], F_SETFL, O_NONBLOCK);
+  ::fcntl(err_pipe[0], F_SETFL, O_NONBLOCK);
+  ::fcntl(out_pipe[0], F_SETFD, FD_CLOEXEC);
+  ::fcntl(err_pipe[0], F_SETFD, FD_CLOEXEC);
+
+  proc.pid.store(pid);
+  proc.stdout_fd = out_pipe[0];
+  proc.stderr_fd = err_pipe[0];
+
+  proc.reader_thread = std::thread([&proc, pid, on_stdout_line = std::move(on_stdout_line),
+                                    on_stderr_line = std::move(on_stderr_line),
+                                    on_exit = std::move(on_exit)]() {
+    std::string out_buf, err_buf;
+    int ofd = proc.stdout_fd;
+    int efd = proc.stderr_fd;
+
+    auto drain_lines = [](std::string & buf, std::function<void(std::string const&)> const& cb) {
+      size_t pos = 0;
+      while ((pos = buf.find('\n')) != std::string::npos) {
+        std::string line = buf.substr(0, pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        buf.erase(0, pos + 1);
+        if (cb) cb(line);
+      }
+    };
+
+    char tmp[4096];
+    while (ofd >= 0 || efd >= 0) {
+      struct pollfd pfds[2];
+      nfds_t nfds = 0;
+      int out_idx = -1, err_idx = -1;
+      if (ofd >= 0) {
+        out_idx = static_cast<int>(nfds);
+        pfds[nfds++] = {ofd, POLLIN, 0};
+      }
+      if (efd >= 0) {
+        err_idx = static_cast<int>(nfds);
+        pfds[nfds++] = {efd, POLLIN, 0};
+      }
+      int r = ::poll(pfds, nfds, 200);
+      if (r < 0) {
+        if (errno == EINTR) continue;
+        break;
+      }
+      if (r == 0) continue;
+
+      if (out_idx >= 0 && (pfds[out_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
+        ssize_t n = ::read(ofd, tmp, sizeof(tmp));
+        if (n > 0) {
+          out_buf.append(tmp, static_cast<size_t>(n));
+          drain_lines(out_buf, on_stdout_line);
+        } else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
+          ::close(ofd);
+          ofd = -1;
+        }
+      }
+      if (err_idx >= 0 && (pfds[err_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
+        ssize_t n = ::read(efd, tmp, sizeof(tmp));
+        if (n > 0) {
+          err_buf.append(tmp, static_cast<size_t>(n));
+          drain_lines(err_buf, on_stderr_line);
+        } else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
+          ::close(efd);
+          efd = -1;
+        }
+      }
+    }
+
+    if (!out_buf.empty() && on_stdout_line) on_stdout_line(out_buf);
+    if (!err_buf.empty() && on_stderr_line) on_stderr_line(err_buf);
+    if (ofd >= 0) ::close(ofd);
+    if (efd >= 0) ::close(efd);
+    proc.stdout_fd = -1;
+    proc.stderr_fd = -1;
+
+    int status = 0;
+    ::waitpid(pid, &status, 0);
+    proc.pid.store(-1);
+    int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    if (on_exit) on_exit(code);
+  });
+
+  return true;
+}
+
+void ForkedJTXEngine::stop_child(ChildProcess & proc, int grace_ms)
+{
+  pid_t pid = proc.pid.load();
+  if (pid > 0) {
+    int waited = 0;
+    while (waited < grace_ms && proc.pid.load() > 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      waited += 20;
+    }
+    pid = proc.pid.load();
+    if (pid > 0) {
+      ::kill(pid, SIGTERM);
+      int term_wait = 0;
+      while (term_wait < 1000 && proc.pid.load() > 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        term_wait += 20;
+      }
+      pid = proc.pid.load();
+      if (pid > 0) {
+        ::kill(pid, SIGKILL);
+      }
     }
   }
-  return QString();
+  if (proc.reader_thread.joinable()) {
+    proc.reader_thread.join();
+  }
 }
 
 bool ForkedJTXEngine::init_shared_memory()
 {
-  if (mem_jt9_.isAttached()) {
-    mem_jt9_.detach();
-  }
-  mem_jt9_.setKey(shm_key_);
-  int sz = static_cast<int>(sizeof(dec_data_t));
-  if (!mem_jt9_.create(sz)) {
-    if (mem_jt9_.attach()) {
-      mem_jt9_.detach();
-    }
-    if (!mem_jt9_.create(sz)) {
-      Q_EMIT error_occurred(QStringLiteral("Failed to create QSharedMemory (%1): %2")
-                                .arg(shm_key_, mem_jt9_.errorString()));
-      return false;
-    }
+  mem_jt9_.set_key(shm_key_);
+  if (!mem_jt9_.create(sizeof(dec_data_t))) {
+    emit_error("Failed to create POSIX shared memory (" + shm_key_ + "): " + mem_jt9_.last_error());
+    return false;
   }
   std::memset(&dec_data, 0, sizeof(dec_data));
   mem_jt9_.lock();
-  std::memset(mem_jt9_.data(), 0, static_cast<size_t>(mem_jt9_.size()));
+  std::memset(mem_jt9_.data(), 0, mem_jt9_.size());
   mem_jt9_.unlock();
   return true;
 }
 
 bool ForkedJTXEngine::start_jt9_process()
 {
-  QString jt9_bin = find_jt9_binary();
-  if (jt9_bin.isEmpty()) {
-    Q_EMIT error_occurred(QStringLiteral("Could not locate jt9 decoder binary (pass --jt9 <path>)"));
+  std::string jt9_bin = find_jt9_binary();
+  if (jt9_bin.empty()) {
+    emit_error("Could not locate jt9 decoder binary (pass --jt9 <path>)");
     return false;
   }
-  QDir().mkpath(data_dir_);
-  QString app_dir = QFileInfo(jt9_bin).absolutePath();
-  int fftw_threads = qMin(qMax(QThread::idealThreadCount() - 1, 1), 3);
+  std::error_code ec;
+  std::filesystem::create_directories(data_dir_, ec);
+  std::string app_dir = std::filesystem::path(jt9_bin).parent_path().string();
+  unsigned hw = std::thread::hardware_concurrency();
+  int fftw_threads = std::clamp(static_cast<int>(hw) - 1, 1, 3);
 
-  QStringList args {
-    QStringLiteral("-s"), shm_key_,
-    QStringLiteral("-w"), QStringLiteral("1"),
-    QStringLiteral("-m"), QString::number(fftw_threads),
-    QStringLiteral("-e"), app_dir,
-    QStringLiteral("-a"), data_dir_,
-    QStringLiteral("-t"), temp_dir_.path()
+  std::vector<std::string> args {
+    "-s", shm_key_,
+    "-w", "1",
+    "-m", std::to_string(fftw_threads),
+    "-e", app_dir,
+    "-a", data_dir_,
+    "-t", temp_dir_
   };
 
-  QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-  env.insert(QStringLiteral("OMP_STACKSIZE"), QStringLiteral("4M"));
-  proc_jt9_.setProcessEnvironment(env);
-  proc_jt9_.start(jt9_bin, args, QIODevice::ReadWrite | QIODevice::Unbuffered);
-  if (!proc_jt9_.waitForStarted(5000)) {
-    Q_EMIT error_occurred(QStringLiteral("Failed to start jt9 (%1): %2")
-                              .arg(jt9_bin, proc_jt9_.errorString()));
+  bool ok = spawn_child(
+      proc_jt9_, jt9_bin, args, true,
+      [this](std::string const& line) { handle_jt9_line(line); },
+      [this](std::string const& err) {
+        auto t = IniFile::trim(err);
+        if (!t.empty()) emit_status("jt9 stderr: " + t);
+      },
+      [this](int code) {
+        {
+          std::lock_guard<std::mutex> lk(decode_mu_);
+          decoder_busy_ = false;
+        }
+        if (running_.load()) {
+          emit_error("jt9 exited unexpectedly (code=" + std::to_string(code) + ")");
+        }
+      });
+
+  if (!ok) {
+    emit_error("Failed to spawn jt9 (" + jt9_bin + ")");
     return false;
   }
-  Q_EMIT status_message(QStringLiteral("Started jt9 (%1) shm=%2").arg(jt9_bin, shm_key_));
+  emit_status("Started jt9 (" + jt9_bin + ") shm=" + shm_key_);
   return true;
 }
 
 void ForkedJTXEngine::stop_jt9_process()
 {
-  if (proc_jt9_.state() != QProcess::NotRunning) {
+  if (proc_jt9_.pid.load() > 0) {
     to_jt9(0, 999, 1);
-    if (!proc_jt9_.waitForFinished(2000)) {
-      proc_jt9_.terminate();
-      if (!proc_jt9_.waitForFinished(1000)) {
-        proc_jt9_.kill();
-        proc_jt9_.waitForFinished(1000);
-      }
-    }
   }
-  if (mem_jt9_.isAttached()) {
-    mem_jt9_.detach();
-  }
+  stop_child(proc_jt9_, 1500);
+  mem_jt9_.detach();
 }
 
 void ForkedJTXEngine::stop_wsprd_process()
 {
-  if (proc_wsprd_.state() != QProcess::NotRunning) {
-    proc_wsprd_.terminate();
-    if (!proc_wsprd_.waitForFinished(1500)) {
-      proc_wsprd_.kill();
-      proc_wsprd_.waitForFinished(1000);
-    }
-  }
-  if (!wspr_active_wav_.isEmpty()) {
-    QFile::remove(wspr_active_wav_);
+  stop_child(proc_wsprd_, 500);
+  std::lock_guard<std::mutex> lk(wspr_mu_);
+  wspr_running_ = false;
+  if (!wspr_active_wav_.empty()) {
+    std::error_code ec;
+    std::filesystem::remove(wspr_active_wav_, ec);
     wspr_active_wav_.clear();
   }
 }
 
-void ForkedJTXEngine::to_jt9(qint32 n, qint32 istart, qint32 idone)
+void ForkedJTXEngine::to_jt9(int32_t n, int32_t istart, int32_t idone)
 {
-  if (!mem_jt9_.isAttached()) return;
+  if (!mem_jt9_.is_attached()) return;
   if (auto * dd = reinterpret_cast<dec_data_t *>(mem_jt9_.data())) {
     mem_jt9_.lock();
     dd->ipc[0] = n;
@@ -317,9 +613,9 @@ void ForkedJTXEngine::to_jt9(qint32 n, qint32 istart, qint32 idone)
 
 bool ForkedJTXEngine::start()
 {
-  if (running_) return true;
+  if (running_.load()) return true;
   if (!config_) {
-    Q_EMIT error_occurred(QStringLiteral("EngineConfig is null"));
+    emit_error("EngineConfig is null");
     return false;
   }
 
@@ -329,43 +625,59 @@ bool ForkedJTXEngine::start()
     return false;
   }
 
-  detector_.setTRPeriod(tr_period_);
+  detector_.setTRPeriod(tr_period_.load());
   detector_.setBlockSize(samples_per_fft_);
 
-  cached_audio_inputs_ = EngineConfig::available_audio_inputs();
-  cached_audio_outputs_ = EngineConfig::available_audio_outputs();
+  {
+    std::lock_guard<std::mutex> lk(state_mu_);
+    cached_audio_inputs_ = EngineConfig::available_audio_inputs();
+    cached_audio_outputs_ = EngineConfig::available_audio_outputs();
+  }
 
-  QString in_dev = config_->resolve_audio_input();
-  QString out_dev = config_->resolve_audio_output();
+  std::string in_dev = config_->resolve_audio_input();
+  std::string out_dev = config_->resolve_audio_output();
   sound_out_.setFormat(out_dev, config_->audio_output_channel() == AudioDevice::Mono ? 1u : 2u, 4096);
   sound_out_.resetAttenuation();
 
-  Q_EMIT status_message(QStringLiteral("Opening RX audio (ALSA): %1 (ch=%2)")
-                            .arg(in_dev)
-                            .arg(static_cast<int>(config_->audio_input_channel())));
+  emit_status("Opening RX audio (ALSA): " + in_dev + " (ch=" +
+              std::to_string(static_cast<int>(config_->audio_input_channel())) + ")");
   sound_in_.start(in_dev, -1, &detector_, 4u, config_->audio_input_channel());
 
   if (use_rig_) {
     rig_.open(true);
   }
 
-  running_ = true;
-  decoder_busy_ = false;
-  has_pending_decode_ = false;
-  last_ihsym_ = 0;
-  last_wspr_slot_ = -1;
-  active_period_utc_ = -1;
-  decodes_in_period_ = 0;
-  seen_in_period_.clear();
-  Q_EMIT started();
+  {
+    std::lock_guard<std::mutex> lk(decode_mu_);
+    decoder_busy_ = false;
+    has_pending_decode_ = false;
+    active_period_utc_ = -1;
+    decodes_in_period_ = 0;
+    seen_in_period_.clear();
+  }
+  {
+    std::lock_guard<std::mutex> lk(wspr_mu_);
+    last_wspr_slot_ = -1;
+  }
+  last_ihsym_.store(0);
+  running_.store(true);
+
+  std::function<void()> cb;
+  {
+    std::lock_guard<std::mutex> lk(cb_mu_);
+    cb = on_started_;
+  }
+  if (cb) cb();
   return true;
 }
 
 void ForkedJTXEngine::stop()
 {
-  if (!running_) return;
-  running_ = false;
-  has_pending_decode_ = false;
+  if (!running_.exchange(false)) return;
+  {
+    std::lock_guard<std::mutex> lk(decode_mu_);
+    has_pending_decode_ = false;
+  }
   stop_tune();
   sound_in_.stop();
   detector_.close();
@@ -374,12 +686,18 @@ void ForkedJTXEngine::stop()
   }
   stop_wsprd_process();
   stop_jt9_process();
-  Q_EMIT stopped();
+
+  std::function<void()> cb;
+  {
+    std::lock_guard<std::mutex> lk(cb_mu_);
+    cb = on_stopped_;
+  }
+  if (cb) cb();
 }
 
-void ForkedJTXEngine::set_dial_frequency(Radio::Frequency hz)
+void ForkedJTXEngine::set_dial_frequency(Frequency hz)
 {
-  dial_freq_hz_ = hz;
+  dial_freq_hz_.store(hz);
   if (use_rig_) {
     rig_.set_frequency(hz);
   }
@@ -394,7 +712,7 @@ void ForkedJTXEngine::set_ptt(bool on)
 
 void ForkedJTXEngine::start_tune(double audio_hz)
 {
-  if (!running_ || transmitting_) return;
+  if (!running_.load() || transmitting_.load()) return;
   tone_gen_.set_frequency(audio_hz);
   tone_gen_.set_amplitude(0.95);
   tone_gen_.start(config_->audio_output_channel());
@@ -402,25 +720,35 @@ void ForkedJTXEngine::start_tune(double audio_hz)
     rig_.set_ptt(true);
   }
   sound_out_.restart(&tone_gen_);
-  transmitting_ = true;
-  Q_EMIT tx_state_changed(true);
+  transmitting_.store(true);
+
+  std::function<void(bool)> cb;
+  {
+    std::lock_guard<std::mutex> lk(cb_mu_);
+    cb = on_tx_state_;
+  }
+  if (cb) cb(true);
 }
 
 void ForkedJTXEngine::stop_tune()
 {
-  if (!transmitting_) return;
+  if (!transmitting_.exchange(false)) return;
   sound_out_.stop();
   tone_gen_.close();
   if (use_rig_) {
     rig_.set_ptt(false);
   }
-  transmitting_ = false;
-  Q_EMIT tx_state_changed(false);
+  std::function<void(bool)> cb;
+  {
+    std::lock_guard<std::mutex> lk(cb_mu_);
+    cb = on_tx_state_;
+  }
+  if (cb) cb(false);
 }
 
 void ForkedJTXEngine::compute_rx_level(int kin)
 {
-  int start = qMax(0, kin - samples_per_fft_);
+  int start = std::max(0, kin - samples_per_fft_);
   int count = kin - start;
   if (count <= 0) return;
   double sum_sq = 0.0;
@@ -430,245 +758,305 @@ void ForkedJTXEngine::compute_rx_level(int kin)
   }
   double rms = std::sqrt(sum_sq / static_cast<double>(count));
   double db = (rms > 1.0) ? (20.0 * std::log10(rms)) : 0.0;
-  last_rx_db_ = db;
-  Q_EMIT rx_level_changed(db);
+  last_rx_db_.store(db);
+
+  std::function<void(double)> cb;
+  {
+    std::lock_guard<std::mutex> lk(cb_mu_);
+    cb = on_rx_level_;
+  }
+  if (cb) cb(db);
 }
 
-void ForkedJTXEngine::on_frames_written(qint64 kin64)
+void ForkedJTXEngine::on_frames_written(int64_t kin64)
 {
   int kin = static_cast<int>(kin64);
-  if (kin <= 0) return;
+  if (kin <= 0 || !running_.load()) return;
   compute_rx_level(kin);
   compute_spectrum(kin);
 
   int ihsym = kin / samples_per_fft_;
-  last_ihsym_ = ihsym;
+  last_ihsym_.store(ihsym);
 
-  if (mode_name_ == QLatin1String("FT8")) {
+  std::string m = mode_name();
+  if (m == "FT8") {
     to_jt9(ihsym, -1, -1);
     if (ihsym == 41 || ihsym == 47) {
       trigger_decode(ihsym, kin, false);
     } else if (ihsym == 50) {
       trigger_decode(ihsym, kin, true);
     }
-  } else if (mode_name_ == QLatin1String("FT4")) {
+  } else if (m == "FT4") {
     if (ihsym == 21) {
       trigger_decode(ihsym, kin, true);
     }
-  } else if (mode_name_ == QLatin1String("WSPR")) {
-    // WSPR-2 transmission is 110.6s; decode at 114s (1,368,000 samples @ 12 kHz)
+  } else if (m == "WSPR") {
     constexpr int kWsprSamples = 114 * 12000;
     if (kin >= kWsprSamples) {
-      qint64 slot = QDateTime::currentMSecsSinceEpoch() / 120000LL;
-      if (slot != last_wspr_slot_) {
-        last_wspr_slot_ = slot;
+      int64_t slot = now_utc_ms() / 120000LL;
+      bool fire = false;
+      {
+        std::lock_guard<std::mutex> lk(wspr_mu_);
+        if (slot != last_wspr_slot_) {
+          last_wspr_slot_ = slot;
+          fire = true;
+        }
+      }
+      if (fire) {
         trigger_wspr_decode(kin);
       }
     }
   }
 }
 
-bool ForkedJTXEngine::write_wav_12k(QString const& path, short int const * samples, int count) const
+bool ForkedJTXEngine::write_wav_12k(std::string const& path, short int const * samples, int count) const
 {
-  QFile f(path);
-  if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-    return false;
-  }
-  quint32 data_bytes = static_cast<quint32>(count) * 2u;
-  quint32 riff_size = 36u + data_bytes;
-  quint16 audio_fmt = 1u;   // PCM
-  quint16 channels = 1u;    // Mono
-  quint32 sample_rate = 12000u;
-  quint32 byte_rate = sample_rate * channels * 2u;
-  quint16 block_align = channels * 2u;
-  quint16 bits_per_sample = 16u;
-  quint32 fmt_chunk_size = 16u;
+  std::ofstream f(path, std::ios::binary | std::ios::trunc);
+  if (!f.is_open()) return false;
 
-  QByteArray hdr(44, '\0');
-  char * p = hdr.data();
-  std::memcpy(p + 0, "RIFF", 4);
-  qToLittleEndian(riff_size, reinterpret_cast<uchar *>(p + 4));
-  std::memcpy(p + 8, "WAVE", 4);
-  std::memcpy(p + 12, "fmt ", 4);
-  qToLittleEndian(fmt_chunk_size, reinterpret_cast<uchar *>(p + 16));
-  qToLittleEndian(audio_fmt, reinterpret_cast<uchar *>(p + 20));
-  qToLittleEndian(channels, reinterpret_cast<uchar *>(p + 22));
-  qToLittleEndian(sample_rate, reinterpret_cast<uchar *>(p + 24));
-  qToLittleEndian(byte_rate, reinterpret_cast<uchar *>(p + 28));
-  qToLittleEndian(block_align, reinterpret_cast<uchar *>(p + 32));
-  qToLittleEndian(bits_per_sample, reinterpret_cast<uchar *>(p + 34));
-  std::memcpy(p + 36, "data", 4);
-  qToLittleEndian(data_bytes, reinterpret_cast<uchar *>(p + 40));
+  uint32_t data_bytes = static_cast<uint32_t>(count) * 2u;
+  uint32_t riff_size = 36u + data_bytes;
+  char hdr[44] {};
+  std::memcpy(hdr + 0, "RIFF", 4);
+  write_le32(hdr + 4, riff_size);
+  std::memcpy(hdr + 8, "WAVE", 4);
+  std::memcpy(hdr + 12, "fmt ", 4);
+  write_le32(hdr + 16, 16u);      // fmt chunk size
+  write_le16(hdr + 20, 1u);       // PCM
+  write_le16(hdr + 22, 1u);       // mono
+  write_le32(hdr + 24, 12000u);   // sample rate
+  write_le32(hdr + 28, 24000u);   // byte rate
+  write_le16(hdr + 32, 2u);       // block align
+  write_le16(hdr + 34, 16u);      // bits per sample
+  std::memcpy(hdr + 36, "data", 4);
+  write_le32(hdr + 40, data_bytes);
 
-  if (f.write(hdr) != 44) return false;
-  qint64 bytes = static_cast<qint64>(data_bytes);
-  return f.write(reinterpret_cast<char const *>(samples), bytes) == bytes;
+  f.write(hdr, 44);
+  f.write(reinterpret_cast<char const *>(samples), static_cast<std::streamsize>(data_bytes));
+  return f.good();
 }
 
 void ForkedJTXEngine::trigger_wspr_decode(int kin)
 {
-  if (proc_wsprd_.state() != QProcess::NotRunning) {
-    Q_EMIT status_message(QStringLiteral("WSPR decode skipped: previous wsprd still running"));
-    return;
+  {
+    std::lock_guard<std::mutex> lk(wspr_mu_);
+    if (wspr_running_) {
+      emit_status("WSPR decode skipped: previous wsprd still running");
+      return;
+    }
   }
-  QString wsprd_bin = find_wsprd_binary();
-  if (wsprd_bin.isEmpty()) {
-    Q_EMIT error_occurred(QStringLiteral("Could not locate wsprd binary (pass --wsprd <path>)"));
+  std::string wsprd_bin = find_wsprd_binary();
+  if (wsprd_bin.empty()) {
+    emit_error("Could not locate wsprd binary (pass --wsprd <path>)");
     return;
   }
 
   constexpr int kWsprSamples = 114 * 12000;
-  int copy_n = qMin(kin, kWsprSamples);
+  int copy_n = std::min(kin, kWsprSamples);
 
-  qint64 now_ms = QDateTime::currentMSecsSinceEpoch();
-  qint64 slot_start_ms = (now_ms / 120000LL) * 120000LL;
-  QDateTime slot_dt = QDateTime::fromMSecsSinceEpoch(slot_start_ms, Qt::UTC);
-  // wsprd parses YYMMDD_HHMM directly from the 11 chars before ".wav"
-  QString stamp = slot_dt.toString(QStringLiteral("yyMMdd_HHmm"));
-  QString wav_path = temp_dir_.path() + QLatin1Char('/') + stamp + QStringLiteral(".wav");
+  int64_t now_ms = now_utc_ms();
+  int64_t slot_start_ms = (now_ms / 120000LL) * 120000LL;
+  struct tm t = utc_tm_from_ms(slot_start_ms);
+
+  char stamp[32];
+  std::snprintf(stamp, sizeof(stamp), "%02d%02d%02d_%02d%02d",
+                (t.tm_year + 1900) % 100, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min);
+  std::string wav_path = temp_dir_ + "/" + stamp + ".wav";
 
   if (!write_wav_12k(wav_path, dec_data.d2, copy_n)) {
-    Q_EMIT error_occurred(QStringLiteral("Failed to write WSPR WAV file: %1").arg(wav_path));
+    emit_error("Failed to write WSPR WAV file: " + wav_path);
     return;
   }
 
-  QDir().mkpath(data_dir_);
-  wspr_active_wav_ = wav_path;
-  wspr_decode_dial_hz_ = dial_freq_hz_;
-  wspr_decodes_in_cycle_ = 0;
+  std::error_code ec;
+  std::filesystem::create_directories(data_dir_, ec);
 
-  QStringList args;
-  if (decode_depth_ == 1) {
-    args << QStringLiteral("-qB");
-  } else if (decode_depth_ == 2) {
-    args << QStringLiteral("-C") << QStringLiteral("500") << QStringLiteral("-o") << QStringLiteral("4");
+  Frequency dial_hz = dial_freq_hz_.load();
+  {
+    std::lock_guard<std::mutex> lk(wspr_mu_);
+    wspr_running_ = true;
+    wspr_active_wav_ = wav_path;
+    wspr_decode_dial_hz_ = dial_hz;
+    wspr_decodes_in_cycle_ = 0;
+  }
+
+  int depth = decode_depth_.load();
+  std::vector<std::string> args;
+  if (depth == 1) {
+    args.push_back("-qB");
+  } else if (depth == 2) {
+    args.insert(args.end(), {"-C", "500", "-o", "4"});
   } else {
-    args << QStringLiteral("-C") << QStringLiteral("500") << QStringLiteral("-o") << QStringLiteral("4") << QStringLiteral("-d");
+    args.insert(args.end(), {"-C", "500", "-o", "4", "-d"});
   }
-  args << QStringLiteral("-w") // wideband +/- 150 Hz around 1500 Hz
-       << QStringLiteral("-a") << data_dir_
-       << QStringLiteral("-f") << QString::number(static_cast<double>(wspr_decode_dial_hz_) / 1.0e6, 'f', 6)
-       << wav_path;
 
-  Q_EMIT status_message(QStringLiteral("Decode pass: WSPR utc=%1 dial=%2 MHz depth=%3 rx=%4 dB")
-                            .arg(slot_dt.toString(QStringLiteral("HHmm")))
-                            .arg(static_cast<double>(wspr_decode_dial_hz_) / 1.0e6, 0, 'f', 6)
-                            .arg(decode_depth_)
-                            .arg(last_rx_db_, 0, 'f', 1));
-  proc_wsprd_.start(wsprd_bin, args, QIODevice::ReadOnly | QIODevice::Unbuffered);
+  char dial_str[32];
+  std::snprintf(dial_str, sizeof(dial_str), "%.6f", static_cast<double>(dial_hz) / 1.0e6);
+  args.insert(args.end(), {"-w", "-a", data_dir_, "-f", dial_str, wav_path});
+
+  char status_buf[160];
+  std::snprintf(status_buf, sizeof(status_buf),
+                "Decode pass: WSPR utc=%02d%02d dial=%s MHz depth=%d rx=%.1f dB",
+                t.tm_hour, t.tm_min, dial_str, depth, last_rx_db_.load());
+  emit_status(status_buf);
+
+  bool ok = spawn_child(
+      proc_wsprd_, wsprd_bin, args, false,
+      [this](std::string const& line) { handle_wsprd_line(line); },
+      [this](std::string const& err) {
+        auto tr = IniFile::trim(err);
+        if (!tr.empty()) emit_status("wsprd stderr: " + tr);
+      },
+      [this](int code) {
+        std::string wav;
+        {
+          std::lock_guard<std::mutex> lk(wspr_mu_);
+          wspr_running_ = false;
+          wav = wspr_active_wav_;
+          wspr_active_wav_.clear();
+        }
+        if (!wav.empty()) {
+          std::error_code rm_ec;
+          std::filesystem::remove(wav, rm_ec);
+        }
+        if (running_.load() && code != 0) {
+          emit_error("wsprd exited abnormally (code=" + std::to_string(code) + ")");
+        }
+      });
+
+  if (!ok) {
+    std::lock_guard<std::mutex> lk(wspr_mu_);
+    wspr_running_ = false;
+    emit_error("Failed to spawn wsprd");
+  }
 }
 
-void ForkedJTXEngine::on_wsprd_stdout()
+void ForkedJTXEngine::handle_wsprd_line(std::string const& raw_line)
 {
-  static const QRegularExpression ws_re(QStringLiteral("\\s+"));
-  while (proc_wsprd_.canReadLine()) {
-    QString line = QString::fromLatin1(proc_wsprd_.readLine()).trimmed();
-    if (line.isEmpty()) continue;
-    if (line.contains(QStringLiteral("<DecodeFinished>"))) {
-      Q_EMIT status_message(QStringLiteral("WSPR decode finished (%1 spots)").arg(wspr_decodes_in_cycle_));
-      Q_EMIT decode_cycle_finished(wspr_decodes_in_cycle_);
-      continue;
+  std::string line = IniFile::trim(raw_line);
+  if (line.empty()) return;
+  if (line.find("<DecodeFinished>") != std::string::npos) {
+    int count = 0;
+    {
+      std::lock_guard<std::mutex> lk(wspr_mu_);
+      count = wspr_decodes_in_cycle_;
     }
-
-    // Format from wsprd.c: "HHMM SNR DT FREQ_MHZ DRIFT CALL GRID PWR" (7 or 8 tokens)
-    QStringList f = line.split(ws_re, Qt::SkipEmptyParts);
-    if (f.size() < 6) continue;
-
-    bool ok_snr = false, ok_dt = false, ok_freq = false, ok_drift = false;
-    int snr = f[1].toInt(&ok_snr);
-    double dt = f[2].toDouble(&ok_dt);
-    double rf_mhz = f[3].toDouble(&ok_freq);
-    int drift = f[4].toInt(&ok_drift);
-    if (!ok_snr || !ok_dt || !ok_freq || !ok_drift) continue;
-
-    DecodedMessage msg;
-    msg.mode = QStringLiteral("WSPR");
-    msg.utc = f[0];
-    msg.snr = snr;
-    msg.dt = std::round(dt * 10.0) / 10.0;
-    msg.rf_freq_mhz = rf_mhz;
-    msg.drift = drift;
-    msg.dial_freq_hz = wspr_decode_dial_hz_;
-    if (wspr_decode_dial_hz_ > 0) {
-      msg.freq_hz = static_cast<int>(std::lround(rf_mhz * 1.0e6 - static_cast<double>(wspr_decode_dial_hz_)));
-    } else {
-      msg.freq_hz = 1500;
+    emit_status("WSPR decode finished (" + std::to_string(count) + " spots)");
+    std::function<void(int)> cb;
+    {
+      std::lock_guard<std::mutex> lk(cb_mu_);
+      cb = on_decode_finished_;
     }
-    msg.callsign = f[5];
-    if (f.size() >= 8) {
-      msg.grid = f[6];
-      msg.power_dbm = f[7].toInt();
-    } else if (f.size() == 7) {
-      bool ok_pwr = false;
-      int p = f[6].toInt(&ok_pwr);
-      if (ok_pwr) msg.power_dbm = p; else msg.grid = f[6];
-    }
-    msg.message = f.mid(5).join(QChar(' '));
-    msg.is_cq = false;
-    msg.raw = line;
+    if (cb) cb(count);
+    return;
+  }
 
+  auto f = split_ws(line);
+  if (f.size() < 6) return;
+
+  char * e1 = nullptr; char * e2 = nullptr; char * e3 = nullptr; char * e4 = nullptr;
+  long snr = std::strtol(f[1].c_str(), &e1, 10);
+  double dt = std::strtod(f[2].c_str(), &e2);
+  double rf_mhz = std::strtod(f[3].c_str(), &e3);
+  long drift = std::strtol(f[4].c_str(), &e4, 10);
+  if (!e1 || *e1 != '\0' || !e2 || *e2 != '\0' || !e3 || *e3 != '\0' || !e4 || *e4 != '\0') return;
+
+  Frequency dial_hz = 0;
+  {
+    std::lock_guard<std::mutex> lk(wspr_mu_);
+    dial_hz = wspr_decode_dial_hz_;
     ++wspr_decodes_in_cycle_;
-    recent_decodes_.append(msg);
+  }
+
+  DecodedMessage msg;
+  msg.mode = "WSPR";
+  msg.utc = f[0];
+  msg.snr = static_cast<int>(snr);
+  msg.dt = std::round(dt * 10.0) / 10.0;
+  msg.rf_freq_mhz = rf_mhz;
+  msg.drift = static_cast<int>(drift);
+  msg.dial_freq_hz = dial_hz;
+  msg.freq_hz = (dial_hz > 0)
+      ? static_cast<int>(std::lround(rf_mhz * 1.0e6 - static_cast<double>(dial_hz)))
+      : 1500;
+  msg.callsign = f[5];
+  if (f.size() >= 8) {
+    msg.grid = f[6];
+    msg.power_dbm = std::atoi(f[7].c_str());
+  } else if (f.size() == 7) {
+    char * ep = nullptr;
+    long p = std::strtol(f[6].c_str(), &ep, 10);
+    if (ep && *ep == '\0') msg.power_dbm = static_cast<int>(p);
+    else msg.grid = f[6];
+  }
+  std::ostringstream oss;
+  for (size_t i = 5; i < f.size(); ++i) {
+    if (i > 5) oss << ' ';
+    oss << f[i];
+  }
+  msg.message = oss.str();
+  msg.is_cq = false;
+  msg.raw = line;
+
+  {
+    std::lock_guard<std::mutex> lk(recent_mu_);
+    recent_decodes_.push_back(msg);
     if (recent_decodes_.size() > kMaxRecentDecodes) {
-      recent_decodes_.remove(0, recent_decodes_.size() - kMaxRecentDecodes);
+      recent_decodes_.erase(recent_decodes_.begin(),
+                            recent_decodes_.begin() + (recent_decodes_.size() - kMaxRecentDecodes));
     }
-    Q_EMIT decode_received(msg);
   }
-}
 
-void ForkedJTXEngine::on_wsprd_stderr()
-{
-  auto err = QString::fromLocal8Bit(proc_wsprd_.readAllStandardError()).trimmed();
-  if (!err.isEmpty()) {
-    Q_EMIT status_message(QStringLiteral("wsprd stderr: %1").arg(err));
+  std::function<void(DecodedMessage const&)> cb;
+  {
+    std::lock_guard<std::mutex> lk(cb_mu_);
+    cb = on_decode_;
   }
-}
-
-void ForkedJTXEngine::on_wsprd_finished(int exit_code, QProcess::ExitStatus status)
-{
-  if (!wspr_active_wav_.isEmpty()) {
-    QFile::remove(wspr_active_wav_);
-    wspr_active_wav_.clear();
-  }
-  if (running_ && (status != QProcess::NormalExit || exit_code != 0)) {
-    Q_EMIT error_occurred(QStringLiteral("wsprd exited abnormally (code=%1 status=%2)")
-                              .arg(exit_code).arg(static_cast<int>(status)));
-  }
+  if (cb) cb(msg);
 }
 
 void ForkedJTXEngine::populate_params(ParamsBlock & p, int ihsym, int kin, int & nutc_out)
 {
-  qint64 period_ms = static_cast<qint64>(tr_period_ * 1000.0);
-  qint64 now_ms = QDateTime::currentMSecsSinceEpoch();
-  qint64 seq_start_ms = (now_ms / period_ms) * period_ms;
-  QDateTime seq_dt = QDateTime::fromMSecsSinceEpoch(seq_start_ms, Qt::UTC);
-  QTime t = seq_dt.time();
-  int nutc = (t.hour() * 100 + t.minute()) * 100 + t.second();
+  double trp = tr_period_.load();
+  int64_t period_ms = static_cast<int64_t>(trp * 1000.0);
+  int64_t now_ms = now_utc_ms();
+  int64_t seq_start_ms = (now_ms / period_ms) * period_ms;
+  struct tm t = utc_tm_from_ms(seq_start_ms);
+  int nutc = (t.tm_hour * 100 + t.tm_min) * 100 + t.tm_sec;
   nutc_out = nutc;
+
+  std::string m;
+  int nfa = 200, nfb = 3000;
+  {
+    std::lock_guard<std::mutex> lk(state_mu_);
+    m = mode_name_;
+    nfa = nfa_;
+    nfb = nfb_;
+  }
 
   std::memset(&p, 0, sizeof(p));
   p.nutc = nutc;
   p.ndiskdat = false;
-  p.ntrperiod = static_cast<int>(std::lround(tr_period_));
+  p.ntrperiod = static_cast<int>(std::lround(trp));
   p.nQSOProgress = 0;
-  p.nfqso = rx_freq_hz_;
-  p.nftx = tx_freq_hz_;
+  p.nfqso = rx_freq_hz_.load();
+  p.nftx = tx_freq_hz_.load();
   p.newdat = true;
   p.npts8 = (ihsym * samples_per_fft_) / 8;
-  p.nfa = nfa_;
+  p.nfa = nfa;
   p.nfSplit = 2700;
-  p.nfb = nfb_;
+  p.nfb = nfb;
   p.ntol = 20;
   p.kin = kin;
   p.nzhsym = ihsym;
   p.nsubmode = 0;
   p.nagain = false;
-  p.ndepth = decode_depth_;
+  p.ndepth = decode_depth_.load();
   p.lft8apon = true;
   p.lapcqonly = true;
   p.ljt65apon = false;
   p.napwid = 50;
-  p.nmode = (mode_name_ == QLatin1String("FT4")) ? 5 : 8;
+  p.nmode = (m == "FT4") ? 5 : 8;
   p.ntxmode = p.nmode;
   p.minw = 0;
   p.nclearave = false;
@@ -686,48 +1074,59 @@ void ForkedJTXEngine::populate_params(ParamsBlock & p, int ihsym, int kin, int &
   p.b_superfox = false;
   p.yymmdd = -1;
 
-  auto copy_padded = [](char * dst, size_t dst_len, QString const& src) {
+  auto copy_padded = [](char * dst, size_t dst_len, std::string const& src) {
     std::memset(dst, ' ', dst_len);
-    QByteArray b = src.toLatin1();
-    std::memcpy(dst, b.constData(), qMin(static_cast<size_t>(b.size()), dst_len));
+    std::memcpy(dst, src.data(), std::min(src.size(), dst_len));
   };
-  copy_padded(p.datetime, sizeof(p.datetime),
-              seq_dt.toString(QStringLiteral("yyMMdd_HHmmss")));
-  copy_padded(p.mycall, sizeof(p.mycall),
-              config_ ? config_->my_callsign() : QString());
-  copy_padded(p.mygrid, sizeof(p.mygrid),
-              config_ ? config_->my_grid() : QString());
-  copy_padded(p.hiscall, sizeof(p.hiscall), QString());
-  copy_padded(p.hisgrid, sizeof(p.hisgrid), QString());
+
+  char dt_str[32];
+  std::snprintf(dt_str, sizeof(dt_str), "%02d%02d%02d_%02d%02d%02d",
+                (t.tm_year + 1900) % 100, t.tm_mon + 1, t.tm_mday,
+                t.tm_hour, t.tm_min, t.tm_sec);
+  copy_padded(p.datetime, sizeof(p.datetime), dt_str);
+  copy_padded(p.mycall, sizeof(p.mycall), config_ ? config_->my_callsign() : std::string());
+  copy_padded(p.mygrid, sizeof(p.mygrid), config_ ? config_->my_grid() : std::string());
+  copy_padded(p.hiscall, sizeof(p.hiscall), "");
+  copy_padded(p.hisgrid, sizeof(p.hisgrid), "");
 }
 
 void ForkedJTXEngine::trigger_decode(int ihsym, int kin, bool queue_if_busy)
 {
-  if (!mem_jt9_.isAttached()) return;
+  if (!mem_jt9_.is_attached()) return;
 
   ParamsBlock p;
   int nutc = 0;
   populate_params(p, ihsym, kin, nutc);
+  double rx_db = last_rx_db_.load();
 
-  if (decoder_busy_) {
-    if (queue_if_busy) {
-      int copy_n = qMin(kin, NTMAX * RX_SAMPLE_RATE);
-      pending_params_ = p;
-      pending_kin_ = copy_n;
-      pending_rx_db_ = last_rx_db_;
-      pending_d2_.resize(copy_n);
-      std::memcpy(pending_d2_.data(), dec_data.d2, static_cast<size_t>(copy_n) * sizeof(short int));
-      has_pending_decode_ = true;
+  std::string status_msg;
+  {
+    std::lock_guard<std::mutex> lk(decode_mu_);
+    if (decoder_busy_) {
+      if (queue_if_busy) {
+        int copy_n = std::min(kin, NTMAX * RX_SAMPLE_RATE);
+        pending_params_ = p;
+        pending_kin_ = copy_n;
+        pending_rx_db_ = rx_db;
+        pending_d2_.resize(static_cast<size_t>(copy_n));
+        std::memcpy(pending_d2_.data(), dec_data.d2, static_cast<size_t>(copy_n) * sizeof(short int));
+        has_pending_decode_ = true;
+      }
+      return;
     }
-    return;
+    dispatch_decode_locked(p, dec_data.d2, kin, rx_db);
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), "Decode pass: %s utc=%06d ihsym=%d kin=%d depth=%d rx=%.1f dB",
+                  mode_name().c_str(), p.nutc, p.nzhsym,
+                  std::min(kin, static_cast<int>(tr_period_.load() * 12000.0)), p.ndepth, rx_db);
+    status_msg = buf;
   }
-
-  dispatch_decode(p, dec_data.d2, kin, last_rx_db_);
+  if (!status_msg.empty()) emit_status(status_msg);
 }
 
-void ForkedJTXEngine::dispatch_decode(ParamsBlock const& p, short int const * samples, int kin, double rx_db)
+void ForkedJTXEngine::dispatch_decode_locked(ParamsBlock const& p, short int const * samples, int kin, double /*rx_db*/)
 {
-  if (!mem_jt9_.isAttached()) return;
+  if (!mem_jt9_.is_attached()) return;
 
   if (p.nutc != active_period_utc_) {
     active_period_utc_ = p.nutc;
@@ -735,8 +1134,8 @@ void ForkedJTXEngine::dispatch_decode(ParamsBlock const& p, short int const * sa
     decodes_in_period_ = 0;
   }
 
-  int max_samples = qMin(static_cast<int>(tr_period_ * 12000.0), NTMAX * RX_SAMPLE_RATE);
-  int copy_n = qMin(kin, max_samples);
+  int max_samples = std::min(static_cast<int>(tr_period_.load() * 12000.0), NTMAX * RX_SAMPLE_RATE);
+  int copy_n = std::min(kin, max_samples);
 
   mem_jt9_.lock();
   auto * shm_dd = reinterpret_cast<dec_data_t *>(mem_jt9_.data());
@@ -749,113 +1148,126 @@ void ForkedJTXEngine::dispatch_decode(ParamsBlock const& p, short int const * sa
   }
   mem_jt9_.unlock();
 
-  Q_EMIT status_message(QStringLiteral("Decode pass: %1 utc=%2 ihsym=%3 kin=%4 depth=%5 rx=%6 dB")
-                            .arg(mode_name_).arg(p.nutc, 6, 10, QChar('0'))
-                            .arg(p.nzhsym).arg(copy_n).arg(p.ndepth).arg(rx_db, 0, 'f', 1));
   decoder_busy_ = true;
   to_jt9(p.nzhsym, 1, -1);
 }
 
-void ForkedJTXEngine::on_jt9_stdout()
+void ForkedJTXEngine::handle_jt9_line(std::string const& line)
 {
-  while (proc_jt9_.canReadLine()) {
-    QByteArray raw = proc_jt9_.readLine();
-    while (!raw.isEmpty() && (raw.endsWith('\n') || raw.endsWith('\r'))) {
-      raw.chop(1);
-    }
-    QString line = QString::fromLatin1(raw);
-    if (line.contains(QStringLiteral("<DecodeFinished>"))) {
-      to_jt9(last_ihsym_, -1, 1);
+  if (line.find("<DecodeFinished>") != std::string::npos) {
+    to_jt9(last_ihsym_.load(), -1, 1);
+    int total = 0;
+    std::string pending_status;
+    {
+      std::lock_guard<std::mutex> lk(decode_mu_);
       decoder_busy_ = false;
-      Q_EMIT decode_cycle_finished(decodes_in_period_);
-      if (has_pending_decode_ && running_) {
+      total = decodes_in_period_;
+      if (has_pending_decode_ && running_.load()) {
         has_pending_decode_ = false;
-        dispatch_decode(pending_params_, pending_d2_.constData(), pending_kin_, pending_rx_db_);
+        dispatch_decode_locked(pending_params_, pending_d2_.data(), pending_kin_, pending_rx_db_);
+        char buf[160];
+        std::snprintf(buf, sizeof(buf), "Decode pass: %s utc=%06d ihsym=%d kin=%d depth=%d rx=%.1f dB",
+                      mode_name().c_str(), pending_params_.nutc, pending_params_.nzhsym,
+                      pending_kin_, pending_params_.ndepth, pending_rx_db_);
+        pending_status = buf;
       }
-      continue;
     }
-    if (line.trimmed().isEmpty()) continue;
+    std::function<void(int)> cb;
+    {
+      std::lock_guard<std::mutex> lk(cb_mu_);
+      cb = on_decode_finished_;
+    }
+    if (cb) cb(total);
+    if (!pending_status.empty()) emit_status(pending_status);
+    return;
+  }
 
-    if (seen_in_period_.contains(line)) continue;
-    seen_in_period_.insert(line);
+  if (IniFile::trim(line).empty()) return;
+
+  {
+    std::lock_guard<std::mutex> lk(decode_mu_);
+    if (!seen_in_period_.insert(line).second) return;
     ++decodes_in_period_;
+  }
 
-    DecodedText dt(line);
-    DecodedMessage msg;
-    msg.raw = line;
-    msg.utc = line.left(6).trimmed();
-    msg.snr = dt.snr();
-    msg.dt = std::round(static_cast<double>(dt.dt()) * 10.0) / 10.0;
-    msg.freq_hz = dt.frequencyOffset();
-    msg.mode = mode_name_;
-    auto words = dt.messageWords();
-    msg.message = words.isEmpty() ? line.mid(24).trimmed() : words.first().trimmed();
-    msg.dial_freq_hz = dial_freq_hz_;
-    msg.is_cq = !dt.CQersCall().isEmpty();
+  DecodedMessage msg;
+  if (!parse_jt9_decode_line(line, msg)) return;
+  msg.mode = mode_name();
+  msg.dial_freq_hz = dial_freq_hz_.load();
 
-    recent_decodes_.append(msg);
+  {
+    std::lock_guard<std::mutex> lk(recent_mu_);
+    recent_decodes_.push_back(msg);
     if (recent_decodes_.size() > kMaxRecentDecodes) {
-      recent_decodes_.remove(0, recent_decodes_.size() - kMaxRecentDecodes);
+      recent_decodes_.erase(recent_decodes_.begin(),
+                            recent_decodes_.begin() + (recent_decodes_.size() - kMaxRecentDecodes));
     }
-    Q_EMIT decode_received(msg);
   }
-}
 
-void ForkedJTXEngine::on_jt9_stderr()
-{
-  auto err = QString::fromLocal8Bit(proc_jt9_.readAllStandardError()).trimmed();
-  if (!err.isEmpty()) {
-    Q_EMIT status_message(QStringLiteral("jt9 stderr: %1").arg(err));
+  std::function<void(DecodedMessage const&)> cb;
+  {
+    std::lock_guard<std::mutex> lk(cb_mu_);
+    cb = on_decode_;
   }
+  if (cb) cb(msg);
 }
 
-void ForkedJTXEngine::on_jt9_finished(int exit_code, QProcess::ExitStatus status)
+void ForkedJTXEngine::on_rig_update(RigState const& state)
 {
-  decoder_busy_ = false;
-  if (running_) {
-    Q_EMIT error_occurred(QStringLiteral("jt9 exited unexpectedly (code=%1 status=%2)")
-                              .arg(exit_code).arg(static_cast<int>(status)));
+  {
+    std::lock_guard<std::mutex> lk(state_mu_);
+    last_rig_state_ = state;
   }
-}
-
-void ForkedJTXEngine::on_rig_update(Transceiver::TransceiverState const& state)
-{
-  last_rig_state_ = state;
-  if (state.online() && state.frequency() > 0) {
-    dial_freq_hz_ = state.frequency();
+  if (state.online && state.frequency > 0) {
+    dial_freq_hz_.store(state.frequency);
   }
-  Q_EMIT rig_state_changed(state);
+  std::function<void(RigState const&)> cb;
+  {
+    std::lock_guard<std::mutex> lk(cb_mu_);
+    cb = on_rig_state_;
+  }
+  if (cb) cb(state);
 }
 
-void ForkedJTXEngine::on_rig_failure(QString const& reason)
+void ForkedJTXEngine::on_rig_failure(std::string const& reason)
 {
-  Q_EMIT error_occurred(QStringLiteral("Rig failure: %1").arg(reason));
+  emit_error("Rig failure: " + reason);
 }
 
-QJsonObject ForkedJTXEngine::status_json() const
+JsonValue ForkedJTXEngine::status_json() const
 {
-  return QJsonObject {
-    {QStringLiteral("running"), running_},
-    {QStringLiteral("mode"), mode_name_},
-    {QStringLiteral("decode_depth"), decode_depth_},
-    {QStringLiteral("tr_period"), tr_period_},
-    {QStringLiteral("dial_freq_hz"), static_cast<qint64>(dial_freq_hz_)},
-    {QStringLiteral("rx_freq_hz"), rx_freq_hz_},
-    {QStringLiteral("tx_freq_hz"), tx_freq_hz_},
-    {QStringLiteral("rx_level_db"), std::round(last_rx_db_ * 10.0) / 10.0},
-    {QStringLiteral("transmitting"), transmitting_},
-    {QStringLiteral("rig_online"), rig_.is_online()},
-    {QStringLiteral("ptt"), last_rig_state_.ptt()},
-    {QStringLiteral("recent_decodes_count"), recent_decodes_.size()}
-  };
+  RigState rs = last_rig_state();
+  size_t recent_cnt = 0;
+  {
+    std::lock_guard<std::mutex> lk(recent_mu_);
+    recent_cnt = recent_decodes_.size();
+  }
+  JsonValue o = JsonValue::object();
+  o.set("running", running_.load());
+  o.set("mode", mode_name());
+  o.set("decode_depth", decode_depth_.load());
+  o.set("tr_period", tr_period_.load());
+  o.set("dial_freq_hz", static_cast<int64_t>(dial_freq_hz_.load()));
+  o.set("rx_freq_hz", rx_freq_hz_.load());
+  o.set("tx_freq_hz", tx_freq_hz_.load());
+  o.set("rx_level_db", std::round(last_rx_db_.load() * 10.0) / 10.0);
+  o.set("transmitting", transmitting_.load());
+  o.set("rig_online", rig_.is_online());
+  o.set("ptt", rs.ptt);
+  o.set("recent_decodes_count", static_cast<int64_t>(recent_cnt));
+  return o;
 }
 
-QJsonArray ForkedJTXEngine::recent_decodes_json(int limit) const
+JsonValue ForkedJTXEngine::recent_decodes_json(int limit) const
 {
-  QJsonArray arr;
-  int start = qMax(0, recent_decodes_.size() - qMax(0, limit));
-  for (int i = start; i < recent_decodes_.size(); ++i) {
-    arr.append(recent_decodes_[i].to_json());
+  JsonValue arr = JsonValue::array();
+  std::lock_guard<std::mutex> lk(recent_mu_);
+  int lim = std::max(0, limit);
+  size_t start = (recent_decodes_.size() > static_cast<size_t>(lim))
+                   ? (recent_decodes_.size() - static_cast<size_t>(lim))
+                   : 0u;
+  for (size_t i = start; i < recent_decodes_.size(); ++i) {
+    arr.push_back(recent_decodes_[i].to_json());
   }
   return arr;
 }

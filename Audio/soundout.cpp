@@ -1,164 +1,174 @@
 #include "soundout.h"
 
 #include <alsa/asoundlib.h>
+#include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
-#include <QIODevice>
-#include <QMetaObject>
 #include <vector>
 
-SoundOutput::SoundOutput (QObject * parent)
-  : QObject {parent}
+SoundOutput::~SoundOutput()
 {
+  stop();
 }
 
-SoundOutput::~SoundOutput ()
+void SoundOutput::setFormat(std::string const& deviceName, unsigned channels, int frames_buffered)
 {
-  stop ();
-}
-
-void SoundOutput::setFormat (QString const& deviceName, unsigned channels, int frames_buffered)
-{
-  Q_ASSERT (0 < channels && channels < 3);
-  m_deviceName = deviceName.trimmed ().isEmpty () ? QStringLiteral ("default") : deviceName.trimmed ();
-  m_channels = channels;
+  m_deviceName = deviceName.empty() ? std::string("default") : deviceName;
+  m_channels = (channels == 2u) ? 2u : 1u;
   m_framesBuffered = frames_buffered;
 }
 
-void SoundOutput::restart (QIODevice * source)
+void SoundOutput::restart(AudioDevice * source)
 {
-  stop ();
-  if (!source) return;
+  stop();
+  if (!source) {
+    if (on_error_) on_error_("Audio output source is null");
+    return;
+  }
 
-  QString dev = m_deviceName.isEmpty () ? QStringLiteral ("default") : m_deviceName;
-  m_suspended.store (false, std::memory_order_relaxed);
-  m_running.store (true, std::memory_order_relaxed);
-  m_thread = std::thread (&SoundOutput::playback_loop, this, dev, m_channels, source);
+  m_suspended.store(false);
+  m_running.store(true);
+  m_thread = std::thread(&SoundOutput::playback_loop, this, m_deviceName, m_channels, source);
 }
 
-void SoundOutput::playback_loop (QString device_name, unsigned channels, QIODevice * source)
+void SoundOutput::playback_loop(std::string device_name, unsigned channels, AudioDevice * source)
 {
   snd_pcm_t * pcm = nullptr;
-  QByteArray dev_bytes = device_name.toLocal8Bit ();
-  int rc = snd_pcm_open (&pcm, dev_bytes.constData (), SND_PCM_STREAM_PLAYBACK, 0);
-  if (rc < 0)
-    {
-      QString msg = QStringLiteral ("ALSA playback open failed (%1): %2")
-                        .arg (device_name, QString::fromLocal8Bit (snd_strerror (rc)));
-      m_running.store (false, std::memory_order_relaxed);
-      QMetaObject::invokeMethod (this, [this, msg]() { Q_EMIT error (msg); }, Qt::QueuedConnection);
-      return;
+  int rc = snd_pcm_open(&pcm, device_name.c_str(), SND_PCM_STREAM_PLAYBACK, 0);
+  if (rc < 0) {
+    if (on_error_) {
+      on_error_(std::string("ALSA playback open failed on '") + device_name + "': " + snd_strerror(rc));
     }
+    m_running.store(false);
+    return;
+  }
 
-  rc = snd_pcm_set_params (pcm, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
-                           channels, 48000u, 1, 100000);
-  if (rc < 0)
-    {
-      QString msg = QStringLiteral ("ALSA playback set_params failed (%1): %2")
-                        .arg (device_name, QString::fromLocal8Bit (snd_strerror (rc)));
-      snd_pcm_close (pcm);
-      m_running.store (false, std::memory_order_relaxed);
-      QMetaObject::invokeMethod (this, [this, msg]() { Q_EMIT error (msg); }, Qt::QueuedConnection);
-      return;
+  unsigned const latency_us = (m_framesBuffered > 0)
+      ? static_cast<unsigned>((static_cast<uint64_t>(m_framesBuffered) * 1000000ULL) / 48000ULL)
+      : 100000u;
+
+  rc = snd_pcm_set_params(pcm,
+                          SND_PCM_FORMAT_S16_LE,
+                          SND_PCM_ACCESS_RW_INTERLEAVED,
+                          channels,
+                          48000u,
+                          1,
+                          latency_us < 20000u ? 20000u : latency_us);
+  if (rc < 0) {
+    if (on_error_) {
+      on_error_(std::string("ALSA playback set_params failed on '") + device_name + "': " + snd_strerror(rc));
     }
+    snd_pcm_close(pcm);
+    m_running.store(false);
+    return;
+  }
 
-  QMetaObject::invokeMethod (this, [this]() { Q_EMIT status (tr ("Playing")); }, Qt::QueuedConnection);
+  rc = snd_pcm_prepare(pcm);
+  if (rc < 0) {
+    if (on_error_) {
+      on_error_(std::string("ALSA playback prepare failed: ") + snd_strerror(rc));
+    }
+    snd_pcm_close(pcm);
+    m_running.store(false);
+    return;
+  }
 
-  constexpr snd_pcm_uframes_t kChunkFrames = 1024;
-  const size_t bytes_per_frame = channels * sizeof (qint16);
-  std::vector<qint16> samples (kChunkFrames * channels);
+  if (on_status_) on_status_("Transmitting");
 
-  while (m_running.load (std::memory_order_relaxed))
-    {
-      if (m_suspended.load (std::memory_order_relaxed))
-        {
-          std::memset (samples.data (), 0, samples.size () * sizeof (qint16));
+  constexpr snd_pcm_uframes_t kPeriodFrames = 1024;
+  size_t const frame_bytes = channels * sizeof(int16_t);
+  std::vector<int16_t> buf(kPeriodFrames * channels);
+
+  while (m_running.load()) {
+    if (m_suspended.load()) {
+      std::memset(buf.data(), 0, buf.size() * sizeof(int16_t));
+    } else {
+      int64_t got = source->read(reinterpret_cast<char *>(buf.data()),
+                                 static_cast<int64_t>(kPeriodFrames * frame_bytes));
+      if (got <= 0) {
+        std::memset(buf.data(), 0, buf.size() * sizeof(int16_t));
+      } else if (static_cast<size_t>(got) < kPeriodFrames * frame_bytes) {
+        std::memset(reinterpret_cast<char *>(buf.data()) + got, 0,
+                    kPeriodFrames * frame_bytes - static_cast<size_t>(got));
+      }
+      double const vol = m_volume.load();
+      if (vol < 0.9999) {
+        for (auto & s : buf) {
+          s = static_cast<int16_t>(std::lrint(static_cast<double>(s) * vol));
         }
-      else
-        {
-          qint64 got = source->read (reinterpret_cast<char *> (samples.data ()),
-                                     static_cast<qint64> (kChunkFrames * bytes_per_frame));
-          if (got <= 0)
-            {
-              break;
-            }
-          size_t got_samples = static_cast<size_t> (got) / sizeof (qint16);
-          if (got_samples < samples.size ())
-            {
-              std::memset (samples.data () + got_samples, 0,
-                           (samples.size () - got_samples) * sizeof (qint16));
-            }
-          double vol = m_volume.load (std::memory_order_relaxed);
-          if (vol < 0.9999)
-            {
-              for (size_t i = 0; i < got_samples; ++i)
-                {
-                  samples[i] = static_cast<qint16> (std::lround (samples[i] * vol));
-                }
-            }
+      }
+    }
+
+    snd_pcm_uframes_t offset = 0;
+    while (offset < kPeriodFrames && m_running.load()) {
+      snd_pcm_sframes_t n = snd_pcm_writei(pcm, buf.data() + offset * channels, kPeriodFrames - offset);
+      if (n == -EPIPE) {
+        snd_pcm_prepare(pcm);
+        continue;
+      } else if (n == -ESTRPIPE) {
+        while ((rc = snd_pcm_resume(pcm)) == -EAGAIN && m_running.load()) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-
-      snd_pcm_sframes_t written = snd_pcm_writei (pcm, samples.data (), kChunkFrames);
-      if (written < 0)
-        {
-          if (!m_running.load (std::memory_order_relaxed)) break;
-          int rec = snd_pcm_recover (pcm, static_cast<int> (written), 1);
-          if (rec < 0)
-            {
-              QString msg = QStringLiteral ("ALSA playback write error: %1")
-                                .arg (QString::fromLocal8Bit (snd_strerror (rec)));
-              QMetaObject::invokeMethod (this, [this, msg]() { Q_EMIT error (msg); }, Qt::QueuedConnection);
-              break;
-            }
+        if (rc < 0) snd_pcm_prepare(pcm);
+        continue;
+      } else if (n < 0) {
+        if (!m_running.load()) break;
+        int rec = snd_pcm_recover(pcm, static_cast<int>(n), 1);
+        if (rec < 0) {
+          if (on_error_) {
+            on_error_(std::string("ALSA playback write error: ") + snd_strerror(rec));
+          }
+          m_running.store(false);
+          break;
         }
+        continue;
+      }
+      offset += static_cast<snd_pcm_uframes_t>(n);
     }
+  }
 
-  snd_pcm_drop (pcm);
-  snd_pcm_close (pcm);
+  snd_pcm_drop(pcm);
+  snd_pcm_close(pcm);
 }
 
-void SoundOutput::suspend ()
+void SoundOutput::suspend()
 {
-  m_suspended.store (true, std::memory_order_relaxed);
-  Q_EMIT status (tr ("Suspended"));
+  m_suspended.store(true);
 }
 
-void SoundOutput::resume ()
+void SoundOutput::resume()
 {
-  m_suspended.store (false, std::memory_order_relaxed);
-  Q_EMIT status (tr ("Playing"));
+  m_suspended.store(false);
 }
 
-void SoundOutput::reset ()
+void SoundOutput::reset()
 {
+  m_suspended.store(false);
 }
 
-void SoundOutput::stop ()
+void SoundOutput::stop()
 {
-  bool was_running = m_running.exchange (false, std::memory_order_relaxed);
-  if (m_thread.joinable ())
-    {
-      m_thread.join ();
-    }
-  if (was_running)
-    {
-      Q_EMIT status (tr ("Stopped"));
-    }
+  m_running.store(false);
+  if (m_thread.joinable()) {
+    m_thread.join();
+  }
 }
 
-qreal SoundOutput::attenuation () const
+double SoundOutput::attenuation() const
 {
-  double vol = m_volume.load (std::memory_order_relaxed);
-  return (vol > 1.0e-6) ? (-20.0 * std::log10 (vol)) : 99.0;
+  double v = m_volume.load();
+  if (v <= 1e-6) return 120.0;
+  return -20.0 * std::log10(v);
 }
 
-void SoundOutput::setAttenuation (qreal dB)
+void SoundOutput::setAttenuation(double a)
 {
-  double gain = std::pow (10.0, -0.05 * static_cast<double> (dB));
-  m_volume.store (qBound (0.0, gain, 1.0), std::memory_order_relaxed);
+  if (a < 0.0) a = 0.0;
+  m_volume.store(std::pow(10.0, -a / 20.0));
 }
 
-void SoundOutput::resetAttenuation ()
+void SoundOutput::resetAttenuation()
 {
-  m_volume.store (1.0, std::memory_order_relaxed);
+  m_volume.store(1.0);
 }

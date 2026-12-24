@@ -1,125 +1,108 @@
 #include "Detector.hpp"
-#include <QDateTime>
-#include <QtAlgorithms>
-#include <QDebug>
-#include <math.h>
+
+#include <algorithm>
+#include <cassert>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+
 #include "commons.h"
 
-#include "moc_Detector.cpp"
-
 extern "C" {
-  void   fil4_(qint16*, qint32*, qint16*, qint32*);
+  void fil4_(int16_t *, int32_t *, int16_t *, int32_t *);
 }
 
 extern dec_data_t dec_data;
 
-Detector::Detector (unsigned frameRate, double periodLengthInSeconds,
-                    unsigned downSampleFactor, QObject * parent)
-  : AudioDevice (parent)
-  , m_frameRate (frameRate)
-  , m_period (periodLengthInSeconds)
-  , m_downSampleFactor (downSampleFactor)
-  , m_samplesPerFFT {max_buffer_size}
-  , m_buffer ((downSampleFactor > 1) ?
-              new short [max_buffer_size * downSampleFactor] : nullptr)
-  , m_bufferPos (0)
+namespace {
+int64_t now_utc_ms()
 {
-  (void)m_frameRate;            // quell compiler warning
-  clear ();
+  using namespace std::chrono;
+  return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+} // namespace
+
+Detector::Detector(unsigned frameRate, double periodLengthInSeconds, unsigned downSampleFactor)
+  : m_frameRate(frameRate)
+  , m_period(periodLengthInSeconds)
+  , m_downSampleFactor(downSampleFactor)
+  , m_samplesPerFFT(static_cast<int32_t>(max_buffer_size))
+  , m_buffer((downSampleFactor > 1) ? new short[max_buffer_size * downSampleFactor] : nullptr)
+  , m_bufferPos(0)
+{
+  (void)m_frameRate;
+  clear();
 }
 
-void Detector::setBlockSize (unsigned n)
+void Detector::setBlockSize(unsigned n)
 {
-  m_samplesPerFFT = n;
+  m_samplesPerFFT = static_cast<int32_t>(n);
 }
 
-bool Detector::reset ()
+bool Detector::reset()
 {
-  clear ();
-  // don't call base class reset because it calls seek(0) which causes
-  // a warning
-  return isOpen ();
+  clear();
+  return isOpen();
 }
 
-void Detector::clear ()
+void Detector::clear()
 {
-  // set index to roughly where we are in time (1ms resolution)
-  // qint64 now (QDateTime::currentMSecsSinceEpoch ());
-  // unsigned msInPeriod ((now % 86400000LL) % (m_period * 1000));
-  // dec_data.params.kin = qMin ((msInPeriod * m_frameRate) / 1000, static_cast<unsigned> (sizeof (dec_data.d2) / sizeof (dec_data.d2[0])));
   dec_data.params.kin = 0;
   m_bufferPos = 0;
-
-  // fill buffer with zeros (G4WJS commented out because it might cause decoder hangs)
-  // qFill (dec_data.d2, dec_data.d2 + sizeof (dec_data.d2) / sizeof (dec_data.d2[0]), 0);
+  m_mstr0 = 999999u;
 }
 
-qint64 Detector::writeData (char const * data, qint64 maxSize)
+int64_t Detector::writeData(char const * data, int64_t maxSize)
 {
-  static unsigned mstr0=999999;
-  qint64 ms0 = QDateTime::currentMSecsSinceEpoch() % 86400000;
-  unsigned mstr = ms0 % int(1000.0*m_period); // ms into the nominal Tx start time
-  if(mstr < mstr0) {              //When mstr has wrapped around to 0, restart the buffer
+  int64_t ms0 = now_utc_ms() % 86400000LL;
+  int period_ms = std::max(1, static_cast<int>(std::lround(1000.0 * m_period)));
+  unsigned mstr = static_cast<unsigned>(ms0 % period_ms);
+  if (mstr < m_mstr0) {
     dec_data.params.kin = 0;
     m_bufferPos = 0;
   }
-  mstr0=mstr;
+  m_mstr0 = mstr;
 
-  // no torn frames
-  Q_ASSERT (!(maxSize % static_cast<qint64> (bytesPerFrame ())));
-  // these are in terms of input frames (not down sampled)
-  size_t framesAcceptable ((sizeof (dec_data.d2) /
-                            sizeof (dec_data.d2[0]) - dec_data.params.kin) * m_downSampleFactor);
-  size_t framesAccepted (qMin (static_cast<size_t> (maxSize /
-                                                    bytesPerFrame ()), framesAcceptable));
+  size_t const bpf = bytesPerFrame();
+  assert(bpf > 0 && (maxSize % static_cast<int64_t>(bpf)) == 0);
 
-  if (framesAccepted < static_cast<size_t> (maxSize / bytesPerFrame ())) {
-    qDebug () << "dropped " << maxSize / bytesPerFrame () - framesAccepted
-                << " frames of data on the floor!"
-                << dec_data.params.kin << mstr;
-    }
+  size_t const total_d2 = sizeof(dec_data.d2) / sizeof(dec_data.d2[0]);
+  size_t const kin_cur = dec_data.params.kin >= 0 ? static_cast<size_t>(dec_data.params.kin) : 0u;
+  size_t const framesAcceptable = (kin_cur < total_d2 ? (total_d2 - kin_cur) : 0u) * m_downSampleFactor;
+  size_t const framesIn = static_cast<size_t>(maxSize) / bpf;
+  size_t const framesAccepted = std::min(framesIn, framesAcceptable);
 
-    for (unsigned remaining = framesAccepted; remaining; ) {
-      size_t numFramesProcessed (qMin (m_samplesPerFFT *
-                                       m_downSampleFactor - m_bufferPos, remaining));
+  for (unsigned remaining = static_cast<unsigned>(framesAccepted); remaining; ) {
+    size_t const block_in = static_cast<size_t>(m_samplesPerFFT) * m_downSampleFactor;
+    size_t const numFramesProcessed = std::min(block_in - m_bufferPos, static_cast<size_t>(remaining));
 
-      if(m_downSampleFactor > 1) {
-        store (&data[(framesAccepted - remaining) * bytesPerFrame ()],
-               numFramesProcessed, &m_buffer[m_bufferPos]);
-        m_bufferPos += numFramesProcessed;
+    if (m_downSampleFactor > 1) {
+      store(&data[(framesAccepted - remaining) * bpf], numFramesProcessed, &m_buffer[m_bufferPos]);
+      m_bufferPos += static_cast<unsigned>(numFramesProcessed);
 
-        if(m_bufferPos==m_samplesPerFFT*m_downSampleFactor) {
-          qint32 framesToProcess (m_samplesPerFFT * m_downSampleFactor);
-          qint32 framesAfterDownSample (m_samplesPerFFT);
-          if(m_downSampleFactor > 1 && dec_data.params.kin>=0 &&
-             dec_data.params.kin < (NTMAX*12000 - framesAfterDownSample)) {
-            fil4_(&m_buffer[0], &framesToProcess, &dec_data.d2[dec_data.params.kin],
-                  &framesAfterDownSample);
-            dec_data.params.kin += framesAfterDownSample;
-          } else {
-            // qDebug() << "framesToProcess     = " << framesToProcess;
-            // qDebug() << "dec_data.params.kin = " << dec_data.params.kin;
-            // qDebug() << "secondInPeriod      = " << secondInPeriod();
-            // qDebug() << "framesAfterDownSample" << framesAfterDownSample;
-          }
-          Q_EMIT framesWritten (dec_data.params.kin);
-          m_bufferPos = 0;
+      if (m_bufferPos == block_in) {
+        int32_t framesToProcess = static_cast<int32_t>(block_in);
+        int32_t framesAfterDownSample = m_samplesPerFFT;
+        if (dec_data.params.kin >= 0 &&
+            dec_data.params.kin < (NTMAX * 12000 - framesAfterDownSample)) {
+          fil4_(&m_buffer[0], &framesToProcess, &dec_data.d2[dec_data.params.kin],
+                &framesAfterDownSample);
+          dec_data.params.kin += framesAfterDownSample;
         }
-
-      } else {
-        store (&data[(framesAccepted - remaining) * bytesPerFrame ()],
-               numFramesProcessed, &dec_data.d2[dec_data.params.kin]);
-        m_bufferPos += numFramesProcessed;
-        dec_data.params.kin += numFramesProcessed;
-        if (m_bufferPos == static_cast<unsigned> (m_samplesPerFFT)) {
-          Q_EMIT framesWritten (dec_data.params.kin);
-          m_bufferPos = 0;
-        }
+        if (on_frames_written_) on_frames_written_(dec_data.params.kin);
+        m_bufferPos = 0;
       }
-      remaining -= numFramesProcessed;
+    } else {
+      store(&data[(framesAccepted - remaining) * bpf], numFramesProcessed, &dec_data.d2[dec_data.params.kin]);
+      m_bufferPos += static_cast<unsigned>(numFramesProcessed);
+      dec_data.params.kin += static_cast<int>(numFramesProcessed);
+      if (m_bufferPos == static_cast<unsigned>(m_samplesPerFFT)) {
+        if (on_frames_written_) on_frames_written_(dec_data.params.kin);
+        m_bufferPos = 0;
+      }
     }
+    remaining -= static_cast<unsigned>(numFramesProcessed);
+  }
 
-    // we drop any data past the end of the buffer on the floor until
-    // the next period starts
-    return maxSize;
+  return maxSize;
 }

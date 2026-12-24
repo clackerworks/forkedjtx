@@ -1,25 +1,24 @@
 cmake_minimum_required(VERSION 3.16)
-project(forkedjtx_engine VERSION 0.5.0 LANGUAGES C CXX)
+project(forkedjtx_engine VERSION 0.6.0 LANGUAGES C CXX)
 
 if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(FATAL_ERROR "forkedjtx targets Linux only (detected: ${CMAKE_SYSTEM_NAME})")
 endif ()
 
-set(CMAKE_CXX_STANDARD 14)
+set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_AUTOMOC ON)
 
 set(ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/..")
 
-include(GenerateExportHeader)
-find_package(Qt5 REQUIRED COMPONENTS Core Network SerialPort)
+find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(HAMLIB REQUIRED IMPORTED_TARGET hamlib)
 pkg_check_modules(FFTW3F REQUIRED IMPORTED_TARGET fftw3f)
 pkg_check_modules(ALSA REQUIRED IMPORTED_TARGET alsa)
+find_library(RT_LIB NAMES rt)
 
 set(PROJECT_VERSION_MAJOR 0)
-set(PROJECT_VERSION_MINOR 5)
+set(PROJECT_VERSION_MINOR 6)
 set(PROJECT_VERSION_PATCH 0)
 set(PROJECT_VERSION_TWEAK 0)
 set(BUILD_TYPE_REVISION "forkedjtx")
@@ -42,38 +41,22 @@ add_library(forkedjtx_engine STATIC
   ToneGenerator.hpp
   ForkedJTXEngine.cpp
   ForkedJTXEngine.hpp
+  Json.hpp
+  IniFile.hpp
+  PosixShm.hpp
   fil4_compat.c
   "${ROOT_DIR}/Audio/AudioDevice.cpp"
   "${ROOT_DIR}/Audio/soundin.cpp"
   "${ROOT_DIR}/Audio/soundout.cpp"
   "${ROOT_DIR}/Detector/Detector.cpp"
-  "${ROOT_DIR}/Decoder/decodedtext.cpp"
-  "${ROOT_DIR}/Radio.cpp"
-  "${ROOT_DIR}/RadioMetaType.cpp"
   "${ROOT_DIR}/Logger.cpp"
-  "${ROOT_DIR}/Network/NetworkServerLookup.cpp"
-  "${ROOT_DIR}/Transceiver/Transceiver.cpp"
-  "${ROOT_DIR}/Transceiver/TransceiverBase.cpp"
-  "${ROOT_DIR}/Transceiver/PollingTransceiver.cpp"
-  "${ROOT_DIR}/Transceiver/EmulateSplitTransceiver.cpp"
-  "${ROOT_DIR}/Transceiver/TransceiverFactory.cpp"
-  "${ROOT_DIR}/Transceiver/HamlibTransceiver.cpp"
   "${ROOT_DIR}/Transceiver/hamlib_state_compat.c"
-  "${ROOT_DIR}/Transceiver/HRDTransceiver.cpp"
-  "${ROOT_DIR}/Transceiver/DXLabSuiteCommanderTransceiver.cpp"
 )
-
-generate_export_header(forkedjtx_engine BASE_NAME udp EXPORT_FILE_NAME "${CMAKE_CURRENT_BINARY_DIR}/udp_export.h")
 
 target_include_directories(forkedjtx_engine PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}"
   "${CMAKE_CURRENT_BINARY_DIR}"
   "${ROOT_DIR}"
-)
-
-target_compile_definitions(forkedjtx_engine PUBLIC
-  UDP_STATIC_DEFINE
-  QT5
 )
 
 target_compile_options(forkedjtx_engine PRIVATE
@@ -82,13 +65,14 @@ target_compile_options(forkedjtx_engine PRIVATE
 )
 
 target_link_libraries(forkedjtx_engine PUBLIC
-  Qt5::Core
-  Qt5::Network
-  Qt5::SerialPort
+  Threads::Threads
   PkgConfig::ALSA
   PkgConfig::HAMLIB
   PkgConfig::FFTW3F
 )
+if (RT_LIB)
+  target_link_libraries(forkedjtx_engine PUBLIC ${RT_LIB})
+endif ()
 
 add_executable(forkedjtx-rig-probe
   forkedjtx_rig_probe.cpp
@@ -105,6 +89,4 @@ add_executable(forkedjtxd
   DaemonServer.hpp
   forkedjtxd.cpp
 )
-target_link_libraries(forkedjtxd PRIVATE
-  forkedjtx_engine
-)
+target_link_libraries(forkedjtxd PRIVATE forkedjtx_engine)

@@ -1,145 +1,141 @@
-#include <QCoreApplication>
-#include <QCommandLineParser>
-#include <QDir>
-#include <QJsonDocument>
-#include <QSettings>
-#include <QTextStream>
-#include <QTimer>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdlib>
+#include <getopt.h>
+#include <iostream>
+#include <mutex>
+#include <string>
+#include <thread>
 
-#include "EngineConfig.hpp"
-#include "RigController.hpp"
-#include "Radio.hpp"
-#include "Transceiver/Transceiver.hpp"
-#include "Transceiver/TransceiverFactory.hpp"
+#include "Engine/EngineConfig.hpp"
+#include "Engine/RigController.hpp"
 
-static void register_engine_metatypes()
+namespace {
+
+void print_usage(char const * prog)
 {
-  Radio::register_types();
-  qRegisterMetaType<Transceiver::TransceiverState>("Transceiver::TransceiverState");
-  qRegisterMetaType<Transceiver::MODE>("Transceiver::MODE");
-  qRegisterMetaType<TransceiverFactory::DataBits>("TransceiverFactory::DataBits");
-  qRegisterMetaType<TransceiverFactory::StopBits>("TransceiverFactory::StopBits");
-  qRegisterMetaType<TransceiverFactory::Handshake>("TransceiverFactory::Handshake");
-  qRegisterMetaType<TransceiverFactory::PTTMethod>("TransceiverFactory::PTTMethod");
-  qRegisterMetaType<TransceiverFactory::TXAudioSource>("TransceiverFactory::TXAudioSource");
-  qRegisterMetaType<TransceiverFactory::SplitMode>("TransceiverFactory::SplitMode");
-  qRegisterMetaTypeStreamOperators<TransceiverFactory::DataBits>("TransceiverFactory::DataBits");
-  qRegisterMetaTypeStreamOperators<TransceiverFactory::StopBits>("TransceiverFactory::StopBits");
-  qRegisterMetaTypeStreamOperators<TransceiverFactory::Handshake>("TransceiverFactory::Handshake");
-  qRegisterMetaTypeStreamOperators<TransceiverFactory::PTTMethod>("TransceiverFactory::PTTMethod");
-  qRegisterMetaTypeStreamOperators<TransceiverFactory::TXAudioSource>("TransceiverFactory::TXAudioSource");
-  qRegisterMetaTypeStreamOperators<TransceiverFactory::SplitMode>("TransceiverFactory::SplitMode");
+  std::cout
+      << "Usage: " << prog << " [options]\n"
+      << "  -c, --config <path>      Path to INI settings file (default: ~/.config/WSJT-X.ini)\n"
+      << "      --list-audio         List ALSA audio input and output devices and exit\n"
+      << "      --no-rig             Only print loaded config JSON and exit\n"
+      << "      --ptt-test <sec>     Key CAT PTT for N seconds (zero audio) after rig comes online\n"
+      << "  -h, --help               Show this help message\n";
 }
+
+} // namespace
 
 int main(int argc, char *argv[])
 {
-  QCoreApplication app(argc, argv);
-  app.setApplicationName(QStringLiteral("forkedjtx-rig-probe"));
-  app.setApplicationVersion(QStringLiteral("0.1.0"));
+  std::string cfg_path = forkedjtx::EngineConfig::default_ini_path();
+  bool list_audio = false;
+  bool no_rig = false;
+  int ptt_seconds = 0;
 
-  register_engine_metatypes();
+  static struct option long_opts[] = {
+    {"config",     required_argument, nullptr, 'c'},
+    {"list-audio", no_argument,       nullptr, 1001},
+    {"no-rig",     no_argument,       nullptr, 1002},
+    {"ptt-test",   required_argument, nullptr, 1003},
+    {"help",       no_argument,       nullptr, 'h'},
+    {nullptr,      0,                 nullptr, 0}
+  };
 
-  QCommandLineParser parser;
-  parser.setApplicationDescription(QStringLiteral("Headless Phase 1 rig/audio probe for forkedjtx (zero QtWidgets)"));
-  parser.addHelpOption();
-  parser.addVersionOption();
+  int opt;
+  while ((opt = ::getopt_long(argc, argv, "c:h", long_opts, nullptr)) != -1) {
+    switch (opt) {
+    case 'c': cfg_path = optarg; break;
+    case 1001: list_audio = true; break;
+    case 1002: no_rig = true; break;
+    case 1003: ptt_seconds = std::atoi(optarg); break;
+    case 'h': print_usage(argv[0]); return 0;
+    default: print_usage(argv[0]); return 1;
+    }
+  }
 
-  QCommandLineOption cfgOpt(QStringList() << "c" << "config",
-      QStringLiteral("Path to INI settings file (default: ~/.config/WSJT-X.ini)"),
-      QStringLiteral("path"),
-      QDir::homePath() + QStringLiteral("/.config/WSJT-X.ini"));
-  QCommandLineOption listAudioOpt(QStringLiteral("list-audio"),
-      QStringLiteral("List ALSA audio input and output devices and exit"));
-  QCommandLineOption noRigOpt(QStringLiteral("no-rig"),
-      QStringLiteral("Only print loaded config JSON and exit without opening the rig"));
-  QCommandLineOption pttOpt(QStringLiteral("ptt-test"),
-      QStringLiteral("Key CAT PTT for N seconds (zero audio) after rig comes online"),
-      QStringLiteral("seconds"),
-      QStringLiteral("0"));
-
-  parser.addOption(cfgOpt);
-  parser.addOption(listAudioOpt);
-  parser.addOption(noRigOpt);
-  parser.addOption(pttOpt);
-  parser.process(app);
-
-  QTextStream out(stdout);
-  QTextStream err(stderr);
-
-  QSettings settings(parser.value(cfgOpt), QSettings::IniFormat);
-  forkedjtx::EngineConfig config(&settings);
+  forkedjtx::EngineConfig config(cfg_path);
   config.load();
 
-  out << "=== EngineConfig JSON ===" << Qt::endl;
-  out << QString::fromUtf8(QJsonDocument(config.to_json()).toJson(QJsonDocument::Indented));
-  out.flush();
+  std::cout << "=== EngineConfig JSON ===\n" << config.to_json().dump(4) << "\n";
 
-  if (parser.isSet(listAudioOpt)) {
-    out << "=== Audio Inputs ===" << Qt::endl;
+  if (list_audio) {
+    std::cout << "=== Audio Inputs ===\n";
     for (auto const& d : forkedjtx::EngineConfig::available_audio_inputs()) {
-      out << "  " << d << Qt::endl;
+      std::cout << "  " << d << "\n";
     }
-    out << "=== Audio Outputs ===" << Qt::endl;
+    std::cout << "=== Audio Outputs ===\n";
     for (auto const& d : forkedjtx::EngineConfig::available_audio_outputs()) {
-      out << "  " << d << Qt::endl;
+      std::cout << "  " << d << "\n";
     }
     return 0;
   }
 
-  if (parser.isSet(noRigOpt)) {
+  if (no_rig) {
     return 0;
   }
 
-  int pttSeconds = parser.value(pttOpt).toInt();
-  bool pttStarted = false;
+  std::mutex mu;
+  std::condition_variable cv;
+  bool done = false;
+  int exit_code = 0;
+  bool ptt_started = false;
 
   forkedjtx::RigController rig(&config);
-
-  QObject::connect(&rig, &forkedjtx::RigController::rig_failure, &app, [&](QString const& reason) {
-    err << "RIG FAILURE: " << reason << Qt::endl;
-    app.exit(1);
-  });
-
-  QObject::connect(&rig, &forkedjtx::RigController::rig_update, &app, [&](Transceiver::TransceiverState const& st) {
-    out << "RIG UPDATE: online=" << (st.online() ? "true" : "false")
-        << " freq=" << st.frequency()
-        << " mode=" << st.mode()
-        << " split=" << (st.split() ? "true" : "false")
-        << " ptt=" << (st.ptt() ? "true" : "false")
-        << Qt::endl;
-    out.flush();
-
-    if (st.online() && pttSeconds > 0 && !pttStarted) {
-      pttStarted = true;
-      out << "Keying PTT ON for " << pttSeconds << "s..." << Qt::endl;
-      out.flush();
-      rig.set_ptt(true);
-      QTimer::singleShot(pttSeconds * 1000, &app, [&]() {
-        out << "Keying PTT OFF..." << Qt::endl;
-        out.flush();
-        rig.set_ptt(false);
-        QTimer::singleShot(400, &app, [&]() {
-          rig.close();
-          app.quit();
-        });
-      });
-    } else if (st.online() && pttSeconds <= 0) {
-      rig.close();
-      app.quit();
+  rig.set_failure_callback([&](std::string const& reason) {
+    std::cerr << "RIG FAILURE: " << reason << std::endl;
+    {
+      std::lock_guard<std::mutex> lk(mu);
+      exit_code = 1;
+      done = true;
     }
+    cv.notify_one();
   });
 
-  // Safety timeout
-  QTimer::singleShot((pttSeconds + 15) * 1000, &app, [&]() {
-    err << "Timed out waiting for rig update." << Qt::endl;
-    rig.close();
-    app.exit(2);
+  rig.set_update_callback([&](forkedjtx::RigState const& st) {
+    std::cout << "RIG UPDATE: online=" << (st.online ? "true" : "false")
+              << " freq=" << st.frequency
+              << " mode=" << static_cast<int>(st.mode)
+              << " split=" << (st.split ? "true" : "false")
+              << " ptt=" << (st.ptt ? "true" : "false")
+              << std::endl;
+    if (st.online && ptt_seconds <= 0) {
+      {
+        std::lock_guard<std::mutex> lk(mu);
+        done = true;
+      }
+      cv.notify_one();
+    } else if (st.online && ptt_seconds > 0 && !ptt_started) {
+      ptt_started = true;
+      std::thread([&]() {
+        std::cout << "Keying PTT ON for " << ptt_seconds << "s..." << std::endl;
+        rig.set_ptt(true);
+        std::this_thread::sleep_for(std::chrono::seconds(ptt_seconds));
+        std::cout << "Keying PTT OFF..." << std::endl;
+        rig.set_ptt(false);
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        {
+          std::lock_guard<std::mutex> lk(mu);
+          done = true;
+        }
+        cv.notify_one();
+      }).detach();
+    }
   });
 
   if (!rig.open(true)) {
-    err << "Failed to initiate rig open." << Qt::endl;
+    std::cerr << "Failed to initiate rig open." << std::endl;
     return 1;
   }
 
-  return app.exec();
+  {
+    std::unique_lock<std::mutex> lk(mu);
+    if (!cv.wait_for(lk, std::chrono::seconds(ptt_seconds + 15), [&]() { return done; })) {
+      std::cerr << "Timed out waiting for rig update." << std::endl;
+      exit_code = 2;
+    }
+  }
+
+  rig.close();
+  return exit_code;
 }
