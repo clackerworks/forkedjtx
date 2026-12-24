@@ -1,27 +1,7 @@
 cmake_minimum_required (VERSION 3.7.2 FATAL_ERROR)
 
-if (APPLE)
-  #
-  # The following variables define the portability and compatability attributes of the Mac macOS build
-  # they are choosen with care and should not be changed without good cause.
-  #
-  # Among other things these options are chosen to match the portability and compatability options of the
-  # Qt framework dylibs which can be checked as follows:
-  #
-  # otool -l <binary> | grep -A3 LC_VERSION_MIN_MACOSX
-  #
-  set (CMAKE_OSX_DEPLOYMENT_TARGET 10.12
-    CACHE STRING "Earliest version of macOS supported
-
-Earliest version we can support with Qt 5.12, C++11 & libc++ is 10.12.
-Do not override this if you intend to build an official deployable installer.")
-endif (APPLE)
-
-#
-# CMake policies
-#
-if (POLICY CMP0020)
-  cmake_policy (SET CMP0020 NEW) # link to Qt winmain on Windows
+if (NOT UNIX OR APPLE)
+  message (FATAL_ERROR "forkedjtx targets Linux only.")
 endif ()
 
 if (POLICY CMP0043)
@@ -132,33 +112,13 @@ CMAKE_DEPENDENT_OPTION (WSJT_QDEBUG_IN_RELEASE "Leave Qt debugging statements in
   "NOT is_debug_build" OFF)
 CMAKE_DEPENDENT_OPTION (WSJT_ENABLE_EXPERIMENTAL_FEATURES "Enable features not fully ready for public releases." ON
   is_debug_build OFF)
-CMAKE_DEPENDENT_OPTION (WSJT_CREATE_WINMAIN
-  "The wsjtx target is normally built as GUI executable with a WinMain entry point on Windows,
-if you want a console application instead then set this option to OFF.
-
-If you just want to see the debug output from the application then the easiest way is to
-attach a debugger which will then receive the console output inside its console." ON
-  "WIN32" OFF)
-
 #
 # install locations
 #
-
-if (APPLE)
-  set (CMAKE_INSTALL_BINDIR ${CMAKE_PROJECT_NAME}.app/Contents/MacOS)
-  set (CMAKE_INSTALL_DATAROOTDIR ${CMAKE_PROJECT_NAME}.app/Contents/Resources)
-endif ()
-
 include (GNUInstallDirs)
 
 set (PLUGIN_DESTINATION ${CMAKE_INSTALL_LIBDIR}/plugins)
 set (QT_CONF_DESTINATION ${CMAKE_INSTALL_BINDIR})
-if (WIN32)
-  set (PLUGIN_DESTINATION plugins)
-elseif (APPLE)
-  set (PLUGIN_DESTINATION ${CMAKE_INSTALL_BINDIR}/../PlugIns)
-  set (QT_CONF_DESTINATION ${CMAKE_INSTALL_DATAROOTDIR})
-endif ()
 
 set (WSJT_PLUGIN_DESTINATION ${PLUGIN_DESTINATION} CACHE PATH "Path for plugins")
 set (WSJT_QT_CONF_DESTINATION ${QT_CONF_DESTINATION} CACHE PATH "Path for the qt.conf file")
@@ -315,17 +275,6 @@ set_source_files_properties (
   lib/crc14.cpp
   PROPERTIES COMPILE_FLAGS -fpermissive)
 
-if (WIN32)
-  set (wsjt_CXXSRCS
-    ${wsjt_CXXSRCS}
-    killbyname.cpp
-    )
-
-  set (wsjt_qt_CXXSRCS
-    ${wsjt_qt_CXXSRCS}
-    Transceiver/OmniRigTransceiver.cpp
-    )
-endif (WIN32)
 
 set (wsjt_FSRCS
   # put module sources first in the hope that they get rebuilt before use
@@ -770,7 +719,7 @@ set (all_C_and_CXXSRCS
   )
 
 set (TOP_LEVEL_RESOURCES
-  icons/Darwin/wsjtx.iconset/icon_128x128.png
+  icons/Unix/wsjtx_icon.png
   contrib/gpl-v3-logo.svg
   artwork/splash.png
   )
@@ -806,31 +755,7 @@ set (PALETTE_FILES
   Palettes/ZL1FZ.pal
 )
 
-if (APPLE)
-  set (WSJTX_ICON_FILE ${CMAKE_PROJECT_NAME}.icns)
-  set (ICONSRCS
-    icons/Darwin/${CMAKE_PROJECT_NAME}.iconset/icon_16x16.png
-    icons/Darwin/${CMAKE_PROJECT_NAME}.iconset/icon_16x16@2x.png
-    icons/Darwin/${CMAKE_PROJECT_NAME}.iconset/icon_32x32.png
-    icons/Darwin/${CMAKE_PROJECT_NAME}.iconset/icon_32x32@2x.png
-    icons/Darwin/${CMAKE_PROJECT_NAME}.iconset/icon_128x128.png
-    icons/Darwin/${CMAKE_PROJECT_NAME}.iconset/icon_128x128@2x.png
-    icons/Darwin/${CMAKE_PROJECT_NAME}.iconset/icon_256x256.png
-    icons/Darwin/${CMAKE_PROJECT_NAME}.iconset/icon_256x256@2x.png
-    icons/Darwin/${CMAKE_PROJECT_NAME}.iconset/icon_512x512.png
-    icons/Darwin/${CMAKE_PROJECT_NAME}.iconset/icon_512x512@2x.png
-    )
-  add_custom_command (
-    OUTPUT ${WSJTX_ICON_FILE}
-    COMMAND iconutil -c icns --output "${CMAKE_BINARY_DIR}/${WSJTX_ICON_FILE}" "${CMAKE_SOURCE_DIR}/icons/Darwin/${CMAKE_PROJECT_NAME}.iconset"
-    DEPENDS ${ICONSRCS}
-    COMMENT "Building Icons"
-    )
-else ()
-  set (WSJTX_ICON_FILE icons/windows-icons/wsjtx.ico)
-endif (APPLE)
-
-set_source_files_properties (${WSJTX_ICON_FILE} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+set (WSJTX_ICON_FILE icons/Unix/wsjtx_icon.png)
 
 # suppress intransigent compiler diagnostics
 set_source_files_properties (lib/decoder.f90 PROPERTIES COMPILE_FLAGS "-Wno-unused-dummy-argument")
@@ -844,40 +769,6 @@ set_source_files_properties (lib/filbig.f90 PROPERTIES COMPILE_FLAGS "-Wno-alias
 set_property (SOURCE ${all_C_and_CXXSRCS} APPEND_STRING PROPERTY COMPILE_FLAGS " -include wsjtx_config.h")
 set_property (SOURCE ${all_C_and_CXXSRCS} APPEND PROPERTY OBJECT_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/wsjtx_config.h)
 
-if (WIN32)
-  # generate the OmniRig COM interface source
-  find_program (DUMPCPP dumpcpp)
-  if (DUMPCPP-NOTFOUND)
-    message (FATAL_ERROR "dumpcpp tool not found")
-  endif (DUMPCPP-NOTFOUND)
-  execute_process (
-    COMMAND ${DUMPCPP} -getfile {4FE359C5-A58F-459D-BE95-CA559FB4F270}
-    OUTPUT_VARIABLE AXSERVER
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    )
-  string (STRIP "${AXSERVER}" AXSERVER)
-  if (NOT AXSERVER)
-    message (FATAL_ERROR "You need to install OmniRig on this computer")
-  endif (NOT AXSERVER)
-  string (REPLACE "\"" "" AXSERVER ${AXSERVER})
-  file (TO_CMAKE_PATH ${AXSERVER} AXSERVERSRCS)
-endif ()
-
-
-#
-# decide on platform specifc packing and fixing up
-#
-if (APPLE)
-  set (WSJTX_BUNDLE_VERSION ${wsjtx_VERSION})
-
-  # make sure CMAKE_INSTALL_PREFIX ends in /
-  string (LENGTH "${CMAKE_INSTALL_PREFIX}" LEN)
-  math (EXPR LEN "${LEN} -1" )
-  string (SUBSTRING "${CMAKE_INSTALL_PREFIX}" ${LEN} 1 ENDCH)
-  if (NOT "${ENDCH}" STREQUAL "/")
-    set (CMAKE_INSTALL_PREFIX "${CMAKE_INSTALL_PREFIX}/")
-  endif ()
-endif (APPLE)
 
 
 #
@@ -926,9 +817,6 @@ endif ()
 #
 # Boost
 #
-if (WIN32)
-  set (Boost_USE_STATIC_LIBS OFF)
-endif ()
 find_package (Boost 1.62 REQUIRED COMPONENTS log_setup log)
 
 #
@@ -963,10 +851,6 @@ endif ()
 # Widgets finds its own dependencies.
 find_package (Qt5 COMPONENTS Widgets SerialPort Multimedia PrintSupport Sql LinguistTools REQUIRED)
 
-if (WIN32)
-  add_definitions (-DQT_NEEDS_QTMAIN)
-  find_package (Qt5AxContainer REQUIRED)
-endif (WIN32)
 
 #
 # Library building setup
@@ -986,29 +870,19 @@ set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wextra")
 
 set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Werror -Wall -Wextra -fexceptions -frtti")
 
-if (NOT APPLE)
-  set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-pragmas")
-  if (${OPENMP_FOUND})
-    if (OpenMP_C_FLAGS)
-      set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_C_FLAGS}")
-      set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${OpenMP_C_FLAGS}")
-    endif ()
+set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-pragmas")
+if (${OPENMP_FOUND})
+  if (OpenMP_C_FLAGS)
+    set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_C_FLAGS}")
+    set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${OpenMP_C_FLAGS}")
   endif ()
-  set (CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} -fdata-sections -ffunction-sections")
-  set (CMAKE_C_FLAGS_MINSIZEREL "${CMAKE_C_FLAGS_MINSIZEREL} -fdata-sections -ffunction-sections")
-  set (CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -fdata-sections -ffunction-sections")
-  set (CMAKE_CXX_FLAGS_MINSIZEREL "${CMAKE_CXX_FLAGS_MINSIZEREL} -fdata-sections -ffunction-sections")
-endif (NOT APPLE)
-
-if (WIN32)
-  set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS}")
-endif (WIN32)
-if (APPLE AND ${CMAKE_CXX_COMPILER_ID} STREQUAL "Clang")
-  set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++11 -stdlib=libc++")
-else ()
-  set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -pthread")
-  set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} --std=gnu++11 -pthread")
 endif ()
+set (CMAKE_C_FLAGS_RELEASE "${CMAKE_C_FLAGS_RELEASE} -fdata-sections -ffunction-sections")
+set (CMAKE_C_FLAGS_MINSIZEREL "${CMAKE_C_FLAGS_MINSIZEREL} -fdata-sections -ffunction-sections")
+set (CMAKE_CXX_FLAGS_RELEASE "${CMAKE_CXX_FLAGS_RELEASE} -fdata-sections -ffunction-sections")
+set (CMAKE_CXX_FLAGS_MINSIZEREL "${CMAKE_CXX_FLAGS_MINSIZEREL} -fdata-sections -ffunction-sections")
+set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -pthread")
+set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} --std=gnu++11 -pthread")
 
 
 #
@@ -1021,14 +895,6 @@ get_filename_component (Fortran_COMPILER_NAME ${CMAKE_Fortran_COMPILER} NAME)
 
 if (Fortran_COMPILER_NAME MATCHES "gfortran.*")
   # gfortran
-
-  # CMake compiler test is supposed to do this but doesn't yet
-  if (CMAKE_OSX_DEPLOYMENT_TARGET)
-    set (CMAKE_Fortran_FLAGS "${CMAKE_Fortran_FLAGS} -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
-  endif (CMAKE_OSX_DEPLOYMENT_TARGET)
-  if (CMAKE_OSX_SYSROOT)
-    set (CMAKE_Fortran_FLAGS "${CMAKE_Fortran_FLAGS} -isysroot ${CMAKE_OSX_SYSROOT}")
-  endif (CMAKE_OSX_SYSROOT)
 
   set (CMAKE_Fortran_FLAGS_RELEASE "${CMAKE_Fortran_FLAGS_RELEASE} -fbounds-check -funroll-all-loops -fno-f2c -ffpe-summary=invalid,zero,overflow,underflow ${General_FFLAGS}")
 
@@ -1062,10 +928,8 @@ endif (Fortran_COMPILER_NAME MATCHES "gfortran.*")
 #
 # Linker setup
 #
-if (NOT APPLE)
-  set (CMAKE_EXE_LINKER_FLAGS_RELEASE "${CMAKE_EXE_LINKER_FLAGS_RELEASE} -Wl,--gc-sections")
-  set (CMAKE_EXE_LINKER_FLAGS_MINSIZEREL "${CMAKE_EXE_LINKER_FLAGS_MINSIZEREL} -Wl,--gc-sections")
-endif (NOT APPLE)
+set (CMAKE_EXE_LINKER_FLAGS_RELEASE "${CMAKE_EXE_LINKER_FLAGS_RELEASE} -Wl,--gc-sections")
+set (CMAKE_EXE_LINKER_FLAGS_MINSIZEREL "${CMAKE_EXE_LINKER_FLAGS_MINSIZEREL} -Wl,--gc-sections")
 
 
 #
@@ -1137,11 +1001,7 @@ set (QT_MKSPECS_DIR ${QT_DATA_DIR}/mkspecs)
 
 # project definitions
 add_definitions (-DQT5 -DCMAKE_BUILD -DBIGSYM=1 -DBOOST_ALL_DYN_LINK)
-if (CMAKE_HOST_UNIX)
-  add_definitions (-DUNIX)
-elseif (CMAKE_HOST_WIN32)
-  add_definitions (-DWIN32)
-endif ()
+add_definitions (-DUNIX)
 
 #
 # sub-directories
@@ -1163,10 +1023,10 @@ target_link_libraries (wsjt_cxx ${LIBM_LIBRARIES} Boost::log_setup ${LIBM_LIBRAR
 # build an OpenMP variant of the Fortran library routines
 add_library (wsjt_fort STATIC ${wsjt_FSRCS})
 target_link_libraries (wsjt_fort  ${FFTW3_LIBRARIES})
-if (${OPENMP_FOUND} OR APPLE)
+if (${OPENMP_FOUND})
   add_library (wsjt_fort_omp STATIC ${wsjt_FSRCS})
   target_link_libraries (wsjt_fort_omp  ${FFTW3_LIBRARIES})
-  if (OpenMP_C_FLAGS AND NOT APPLE)
+  if (OpenMP_C_FLAGS)
     set_target_properties (wsjt_fort_omp
       PROPERTIES
       COMPILE_FLAGS "${OpenMP_C_FLAGS}"
@@ -1177,16 +1037,7 @@ if (${OPENMP_FOUND} OR APPLE)
     Fortran_MODULE_DIRECTORY ${CMAKE_BINARY_DIR}/fortran_modules_omp
     )
   file (MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/fortran_modules_omp)
-  if (APPLE)
-    # On  Mac  we don't  have  working  OpenMP  support in  the  C/C++
-    # compilers so  we have to manually  set the correct flags  to get
-    # OpenMP support in jt9.
-    target_compile_options (wsjt_fort_omp
-      PRIVATE
-      $<$<COMPILE_LANGUAGE:Fortran>:-fopenmp>   # assumes GNU style Fortran compiler
-      )
-  endif (APPLE)
-endif (${OPENMP_FOUND} OR APPLE)
+endif (${OPENMP_FOUND})
 
 if(WSJT_BUILD_UTILS) 
 
@@ -1285,11 +1136,6 @@ target_link_libraries (ft4sim_mult wsjt_fort wsjt_cxx)
 
 add_executable (fst4sim lib/fst4/fst4sim.f90)
 target_link_libraries (fst4sim wsjt_fort wsjt_cxx)
-if (WIN32)
-  set_target_properties (fst4sim PROPERTIES
-    LINK_FLAGS -Wl,--stack,0x4000000,--heap,0x6000000
-    )
-endif ()
 
 add_executable (ldpcsim240_101 lib/fst4/ldpcsim240_101.f90)
 target_link_libraries (ldpcsim240_101 wsjt_fort wsjt_cxx)
@@ -1417,11 +1263,6 @@ qt5_add_resources (wsjtx_RESOURCES_RCC
   contrib/QDarkStyleSheet/qdarkstyle/style.qrc
   )
 
-# AX COM servers
-if (WIN32)
-  include (QtAxMacros)
-  wrap_ax_server (GENAXSRCS ${AXSERVERSRCS})
-endif (WIN32)
 
 #
 # targets dependent on Qt
@@ -1433,13 +1274,10 @@ target_include_directories (qcp PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_
 target_link_libraries (qcp Qt5::Widgets Qt5::PrintSupport)
 
 # build a library of package Qt functionality
-add_library (wsjt_qt STATIC ${wsjt_qt_CXXSRCS} ${wsjt_qt_GENUISRCS} ${GENAXSRCS})
+add_library (wsjt_qt STATIC ${wsjt_qt_CXXSRCS} ${wsjt_qt_GENUISRCS})
 # set wsjtx_udp exports to static variants
 target_compile_definitions (wsjt_qt PUBLIC UDP_STATIC_DEFINE)
 target_link_libraries (wsjt_qt Hamlib::Hamlib Boost::log qcp Qt5::Widgets Qt5::Network Qt5::Sql)
-if (WIN32)
-  target_link_libraries (wsjt_qt Qt5::AxContainer Qt5::AxBase)
-endif (WIN32)
 
 # build a library of package Qt functionality used in Fortran utilities
 add_library (fort_qt STATIC ${fort_qt_CXXSRCS})
@@ -1461,47 +1299,22 @@ add_executable (record_time_signal Audio/tools/record_time_signal.cpp)
 target_link_libraries (record_time_signal wsjt_cxx wsjt_qtmm wsjt_qt)
 
 add_executable (jt9 ${jt9_FSRCS} ${jt9_VERSION_RESOURCES})
-if (${OPENMP_FOUND} OR APPLE)
-  if (APPLE)
-    # On  Mac  we don't  have  working  OpenMP  support in  the  C/C++
-    # compilers so we  have to manually set the  correct linking flags
-    # and libraries to get OpenMP support in jt9.
+if (${OPENMP_FOUND})
+  if (OpenMP_C_FLAGS)
     set_target_properties (jt9
       PROPERTIES
-      Fortran_MODULE_DIRECTORY ${CMAKE_BINARY_DIR}/fortran_modules_omp
-      LINK_LIBRARIES "gomp;gcc_s.1" # assume GNU libgcc OpenMP
-      )
-    target_compile_options (jt9
-      PRIVATE
-      $<$<COMPILE_LANGUAGE:Fortran>:-fopenmp>   # assumes GNU style Fortran compiler
-      )
-  else (APPLE)
-    if (OpenMP_C_FLAGS)
-      set_target_properties (jt9
-        PROPERTIES
-        COMPILE_FLAGS "${OpenMP_C_FLAGS}"
-        LINK_FLAGS "${OpenMP_C_FLAGS}"
-        )
-    endif ()
-    set_target_properties (jt9
-      PROPERTIES
-      Fortran_MODULE_DIRECTORY ${CMAKE_BINARY_DIR}/fortran_modules_omp
-      )
-  endif (APPLE)
-  if (WIN32)
-    set_target_properties (jt9 PROPERTIES
-      LINK_FLAGS -Wl,--stack,16777216
+      COMPILE_FLAGS "${OpenMP_C_FLAGS}"
+      LINK_FLAGS "${OpenMP_C_FLAGS}"
       )
   endif ()
+  set_target_properties (jt9
+    PROPERTIES
+    Fortran_MODULE_DIRECTORY ${CMAKE_BINARY_DIR}/fortran_modules_omp
+    )
   target_link_libraries (jt9 wsjt_fort_omp wsjt_cxx fort_qt)
-else (${OPENMP_FOUND} OR APPLE)
+else (${OPENMP_FOUND})
   target_link_libraries (jt9 wsjt_fort wsjt_cxx fort_qt)
-endif (${OPENMP_FOUND} OR APPLE)
-
-if (WIN32)
-  find_package (Portaudio REQUIRED)
-  add_subdirectory (map65)
-endif ()
+endif (${OPENMP_FOUND})
   add_subdirectory (qmap)
 
 # build the main application
@@ -1511,33 +1324,15 @@ generate_version_info (wsjtx_VERSION_RESOURCES
   ICON ${WSJTX_ICON_FILE}
   )
 
-add_executable (wsjtx MACOSX_BUNDLE
+add_executable (wsjtx
   ${wsjtx_CXXSRCS}
   ${wsjtx_GENUISRCS}
-  ${WSJTX_ICON_FILE}
   ${wsjtx_RESOURCES_RCC}
   ${wsjtx_VERSION_RESOURCES}
   )
 
-if (WSJT_CREATE_WINMAIN)
-  set_target_properties (wsjtx PROPERTIES WIN32_EXECUTABLE ON)
-endif (WSJT_CREATE_WINMAIN)
-
-set_target_properties (wsjtx PROPERTIES
-  MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Darwin/Info.plist.in"
-  MACOSX_BUNDLE_INFO_STRING "${PROJECT_DESCRIPTION}"
-  MACOSX_BUNDLE_ICON_FILE "${WSJTX_ICON_FILE}"
-  MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}
-  MACOSX_BUNDLE_SHORT_VERSION_STRING "v${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}"
-  MACOSX_BUNDLE_LONG_VERSION_STRING "Version ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}${SCS_VERSION_STR}"
-  MACOSX_BUNDLE_BUNDLE_NAME "${PROJECT_BUNDLE_NAME}"
-  MACOSX_BUNDLE_BUNDLE_EXECUTABLE_NAME "${PROJECT_NAME}"
-  MACOSX_BUNDLE_COPYRIGHT "${PROJECT_COPYRIGHT}"
-  MACOSX_BUNDLE_GUI_IDENTIFIER "org.k1jt.wsjtx"
-  )
-
 target_include_directories (wsjtx PRIVATE ${FFTW3_INCLUDE_DIRS})
-if ((NOT ${OPENMP_FOUND}) OR APPLE)
+if (NOT ${OPENMP_FOUND})
   target_link_libraries (wsjtx wsjt_fort)
 else ()
   target_link_libraries (wsjtx wsjt_fort_omp)
@@ -1550,11 +1345,6 @@ else ()
   set_target_properties (wsjtx PROPERTIES
     Fortran_MODULE_DIRECTORY ${CMAKE_BINARY_DIR}/fortran_modules_omp
     )
-  if (WIN32)
-    set_target_properties (wsjtx PROPERTIES
-      LINK_FLAGS -Wl,--stack,0x1000000,--heap,0x20000000
-      )
-  endif ()
 endif ()
 target_link_libraries (wsjtx Qt5::SerialPort wsjt_cxx wsjt_qt wsjt_qtmm ${FFTW3_LIBRARIES} ${LIBM_LIBRARIES})
 
@@ -1616,20 +1406,12 @@ add_executable (message_aggregator
   )
 target_link_libraries (message_aggregator wsjt_qt Qt5::Widgets wsjtx_udp-static)
 
-if (WSJT_CREATE_WINMAIN)
-  set_target_properties (message_aggregator PROPERTIES WIN32_EXECUTABLE ON)
-endif (WSJT_CREATE_WINMAIN)
-
-if (UNIX)
-  if (NOT WSJT_SKIP_MANPAGES)
-    add_subdirectory (manpages)
-    add_dependencies (wsjtx manpages)
-  endif (NOT WSJT_SKIP_MANPAGES)
-  if (NOT APPLE)
-    add_subdirectory (debian)
-    add_dependencies (wsjtx debian)
-  endif (NOT APPLE)
-endif (UNIX)
+if (NOT WSJT_SKIP_MANPAGES)
+  add_subdirectory (manpages)
+  add_dependencies (wsjtx manpages)
+endif (NOT WSJT_SKIP_MANPAGES)
+add_subdirectory (debian)
+add_dependencies (wsjtx debian)
 
 #
 # installation
@@ -1722,17 +1504,6 @@ install (DIRECTORY
   #COMPONENT runtime
   )
 
-#
-# Mac installer files
-#
-if (APPLE)
-    install (FILES
-        Darwin/ReadMe.txt
-        Darwin/com.wsjtx.sysctl.plist
-        DESTINATION .
-        #COMPONENT runtime
-    )
-endif (APPLE)
 
 
 #
@@ -1774,42 +1545,15 @@ configure_file (
   )
 
 
-if (NOT WIN32 AND NOT APPLE)
-  # install a desktop file so wsjtx appears in the application start
-  # menu with an icon
-  install (
-    FILES wsjtx.desktop message_aggregator.desktop
-    DESTINATION share/applications
-    #COMPONENT runtime
-    )
-  install (
-    FILES icons/Unix/wsjtx_icon.png
-    DESTINATION share/pixmaps
-    #COMPONENT runtime
-    )
-endif (NOT WIN32 AND NOT APPLE)
-
-if (APPLE)
-  set (CMAKE_POSTFLIGHT_SCRIPT
-    "${wsjtx_BINARY_DIR}/postflight.sh")
-  set (CMAKE_POSTUPGRADE_SCRIPT
-    "${wsjtx_BINARY_DIR}/postupgrade.sh")
-  configure_file ("${wsjtx_SOURCE_DIR}/Darwin/postflight.sh.in"
-    "${CMAKE_POSTFLIGHT_SCRIPT}")
-  configure_file ("${wsjtx_SOURCE_DIR}/Darwin/postupgrade.sh.in"
-    "${CMAKE_POSTUPGRADE_SCRIPT}")
-endif ()
-
-
-#
-# bundle fixup only done in non-Debug configurations
-#
-if (NOT is_debug_build)
-  # add this sub-sirectory after all install steps and other
-  # sub-directories to ensure that all executables are in-place before
-  # any fixup is done
-  add_subdirectory (bundle_fixup)
-endif ()
+# install desktop files and Linux icon
+install (
+  FILES wsjtx.desktop message_aggregator.desktop
+  DESTINATION share/applications
+  )
+install (
+  FILES icons/Unix/wsjtx_icon.png
+  DESTINATION share/pixmaps
+  )
 
 
 #
@@ -1822,36 +1566,25 @@ set (CPACK_PACKAGE_VERSION_MAJOR ${PROJECT_VERSION_MAJOR})
 set (CPACK_PACKAGE_VERSION_MINOR ${PROJECT_VERSION_MINOR})
 set (CPACK_PACKAGE_VERSION_PATCH "${PROJECT_VERSION_PATCH}${BUILD_TYPE_REVISION}")
 
-if (WIN32)
-  set (CPACK_GENERATOR "NSIS")
-elseif (APPLE)
-  set (CPACK_GENERATOR "DragNDrop")
-else ()
-  find_program (DPKG_BUILDER dpkg-buildpackage DOC "Debian package builder")
-  if (DPKG_BUILDER)
-    #
-    # Derive the correct filename for a Debian package because the DEB
-    # generator doesn't do this correctly at present.
-    #
-    find_program (DPKG_PROGRAM dpkg DOC "dpkg program of Debian-based systems")
-    if (DPKG_PROGRAM)
-      execute_process (
-	COMMAND ${DPKG_PROGRAM} --print-architecture
-	OUTPUT_VARIABLE CPACK_DEBIAN_PACKAGE_ARCHITECTURE
-	OUTPUT_STRIP_TRAILING_WHITESPACE
-	)
-    else (DPKG_PROGRAM)
-      set (CPACK_DEBIAN_PACKAGE_ARCHITECTURE noarch)
-    endif (DPKG_PROGRAM)
+find_program (DPKG_BUILDER dpkg-buildpackage DOC "Debian package builder")
+if (DPKG_BUILDER)
+  find_program (DPKG_PROGRAM dpkg DOC "dpkg program of Debian-based systems")
+  if (DPKG_PROGRAM)
+    execute_process (
+      COMMAND ${DPKG_PROGRAM} --print-architecture
+      OUTPUT_VARIABLE CPACK_DEBIAN_PACKAGE_ARCHITECTURE
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      )
+  else (DPKG_PROGRAM)
+    set (CPACK_DEBIAN_PACKAGE_ARCHITECTURE noarch)
+  endif (DPKG_PROGRAM)
+  list (APPEND CPACK_GENERATOR "DEB")
+endif (DPKG_BUILDER)
 
-    list (APPEND CPACK_GENERATOR "DEB")
-  endif (DPKG_BUILDER)
-
-  find_program (RPMBUILDER rpmbuild DOC "RPM package builder")
-  if (RPMBUILDER)
-    list (APPEND CPACK_GENERATOR "RPM")
-  endif (RPMBUILDER)
-endif ()
+find_program (RPMBUILDER rpmbuild DOC "RPM package builder")
+if (RPMBUILDER)
+  list (APPEND CPACK_GENERATOR "RPM")
+endif (RPMBUILDER)
 
 set (CPACK_DEBIAN_PACKAGE_HOMEPAGE "${PROJECT_HOMEPAGE}")
 set (CPACK_DEBIAN_PACKAGE_DEPENDS "libgfortran5 (>=8.3) | libgfortran4 (>=7.3) | libgfortran3 (>=6.3), libfftw3-single3 (>=3.3), libgomp1 (>=6), libqt5serialport5 (>=5.7), libqt5multimedia5-plugins (>=5.7), libqt5widgets5 (>=5.7), libqt5network5 (>=5.7), libqt5printsupport5 (>=5.7), libqt5sql5-sqlite (>=5.7), libusb-1.0-0 (>=1.0.21), libboost-log1.62.0 (>=1.62.0) | libboost-log1.65.1 (>=1.65.1) | libboost-log1.67.0 (>=1.67.0) | libboost-log1.71.0 (>=1.71.0) | libboost-log1.74.0 (>=1.74.0)")

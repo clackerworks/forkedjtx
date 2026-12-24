@@ -427,11 +427,7 @@ HamlibTransceiver::HamlibTransceiver (logger_type * logger,
     case TransceiverFactory::PTT_method_RTS:
       if (!ptt_port.isEmpty ())
         {
-#if defined (WIN32)
-          m_->set_conf ("ptt_pathname", ("\\\\.\\" + ptt_port).toLatin1 ().data ());
-#else
           m_->set_conf ("ptt_pathname", ptt_port.toLatin1 ().data ());
-#endif
         }
 
       if (TransceiverFactory::PTT_method_DTR == ptt_type)
@@ -542,11 +538,7 @@ HamlibTransceiver::HamlibTransceiver (logger_type * logger,
               || RIG_PORT_SERIAL != rig_get_caps_int (m_->model_, RIG_CAPS_PORT_TYPE)
               || params.ptt_port != params.serial_port))
         {
-#if defined (WIN32)
-          m_->set_conf ("ptt_pathname", ("\\\\.\\" + params.ptt_port).toLatin1 ().data ());
-#else
           m_->set_conf ("ptt_pathname", params.ptt_port.toLatin1 ().data ());
-#endif
         }
 
       if (TransceiverFactory::PTT_method_DTR == params.ptt_type)

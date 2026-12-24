@@ -27,8 +27,6 @@ set (UG_SRCS
   font-sizes.adoc
   install-from-source.adoc
   install-linux.adoc
-  install-mac.adoc
-  install-windows.adoc
   introduction.adoc
   intro_subsections.adoc
   logging.adoc
@@ -139,7 +137,6 @@ set (UG_IMGS
   images/VHF_controls.png
   images/view-menu.png
   images/wide-graph-controls.png
-  images/Windows_Dark.png
 )
 
 find_program (ASCIIDOCTOR_EXECUTABLE NAMES asciidoctor)

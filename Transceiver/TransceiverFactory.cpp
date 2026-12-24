@@ -7,9 +7,6 @@
 #include "HRDTransceiver.hpp"
 #include "EmulateSplitTransceiver.hpp"
 
-#if defined (WIN32)
-#include "OmniRigTransceiver.hpp"
-#endif
 
 #include "moc_TransceiverFactory.cpp"
 
@@ -26,8 +23,6 @@ namespace
       NonHamlibBaseId = 99899
       , CommanderId
       , HRDId
-      , OmniRigOneId
-      , OmniRigTwoId
     };
 }
 
@@ -37,11 +32,6 @@ TransceiverFactory::TransceiverFactory ()
   HamlibTransceiver::register_transceivers (&logger_, &transceivers_);
   DXLabSuiteCommanderTransceiver::register_transceivers (&logger_, &transceivers_, CommanderId);
   HRDTransceiver::register_transceivers (&logger_, &transceivers_, HRDId);
-  
-#if defined (WIN32)
-  // OmniRig is ActiveX/COM server so only on Windows
-  OmniRigTransceiver::register_transceivers (&logger_, &transceivers_, OmniRigOneId, OmniRigTwoId);
-#endif
 }
 
 TransceiverFactory::~TransceiverFactory ()
@@ -129,52 +119,6 @@ std::unique_ptr<Transceiver> TransceiverFactory::create (ParameterPack const& pa
           }
       }
       break;
-
-#if defined (WIN32)
-    case OmniRigOneId:
-      {
-        std::unique_ptr<TransceiverBase> basic_transceiver;
-        if (PTT_method_CAT != params.ptt_type && "CAT" != params.ptt_port)
-          {
-            // we start with a dummy HamlibTransceiver object instance that can support direct PTT
-            basic_transceiver.reset (new HamlibTransceiver {&logger_, params.ptt_type, params.ptt_port});
-            if (target_thread)
-              {
-                basic_transceiver.get ()->moveToThread (target_thread);
-              }
-          }
-
-        // wrap the basic Transceiver object instance with a decorator object that talks to OmniRig rig one
-        result.reset (new OmniRigTransceiver {&logger_, std::move (basic_transceiver), OmniRigTransceiver::One, params.ptt_type, params.ptt_port});
-        if (target_thread)
-          {
-            result->moveToThread (target_thread);
-          }
-      }
-      break;
-
-    case OmniRigTwoId:
-      {
-        std::unique_ptr<TransceiverBase> basic_transceiver;
-        if (PTT_method_CAT != params.ptt_type && "CAT" != params.ptt_port)
-          {
-            // we start with a dummy HamlibTransceiver object instance that can support direct PTT
-            basic_transceiver.reset (new HamlibTransceiver {&logger_, params.ptt_type, params.ptt_port});
-            if (target_thread)
-              {
-                basic_transceiver.get ()->moveToThread (target_thread);
-              }
-          }
-
-        // wrap the basic Transceiver object instance with a decorator object that talks to OmniRig rig two
-        result.reset (new OmniRigTransceiver {&logger_, std::move (basic_transceiver), OmniRigTransceiver::Two, params.ptt_type, params.ptt_port});
-        if (target_thread)
-          {
-            result->moveToThread (target_thread);
-          }
-      }
-      break;
-#endif
 
     default:
       result.reset (new HamlibTransceiver {&logger_, supported_transceivers ()[params.rig_name].model_number_, params});

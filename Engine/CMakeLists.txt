@@ -1,5 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
-project(forkedjtx_engine VERSION 0.3.0 LANGUAGES C CXX)
+project(forkedjtx_engine VERSION 0.4.0 LANGUAGES C CXX)
+
+if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  message(FATAL_ERROR "forkedjtx targets Linux only (detected: ${CMAKE_SYSTEM_NAME})")
+endif ()
 
 set(CMAKE_CXX_STANDARD 14)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

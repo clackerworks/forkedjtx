@@ -64,7 +64,7 @@ function(generate_version_info outfiles)
   endif()
 
   if (NOT PRODUCT_ICON)
-    set (PRODUCT_ICON "${CMAKE_SOURCE_DIR}/icons/windows-icons/${PRODUCT_NAME}.ico")
+    set (PRODUCT_ICON "${CMAKE_SOURCE_DIR}/icons/Unix/wsjtx_icon.png")
   endif ()
 
   if (NOT PRODUCT_VERSION_MAJOR)
@@ -153,15 +153,10 @@ function(generate_version_info outfiles)
   endif()
 
   set (_VersionInfoFile VersionInfo_${PRODUCT_NAME}.h)
-  set (_VersionResourceFile VersionResource_${PRODUCT_NAME}.rc)
   configure_file(
     ${_THIS_MODULE_BASE_DIR}/VersionInfo.h.in
     ${_VersionInfoFile}
     @ONLY)
-  configure_file(
-    ${_THIS_MODULE_BASE_DIR}/VersionResource.rc.in
-    ${_VersionResourceFile}
-    @ONLY)
-  list(APPEND ${outfiles} ${CMAKE_CURRENT_BINARY_DIR}/${_VersionInfoFile} ${CMAKE_CURRENT_BINARY_DIR}/${_VersionResourceFile})
+  list(APPEND ${outfiles} ${CMAKE_CURRENT_BINARY_DIR}/${_VersionInfoFile})
   set (${outfiles} ${${outfiles}} PARENT_SCOPE)
 endfunction()

@@ -49,7 +49,6 @@ system.
 
 [[INSTALL_WIN]]
 === Windows
-include::install-windows.adoc[]
 
 [[INSTALL_LINUX]]
 === Linux
@@ -57,7 +56,6 @@ include::install-linux.adoc[]
 
 [[INSTALL_OSX]]
 === OS X and macOS
-include::install-mac.adoc[]
 
 ////
 [[SRC_CODE]]
@@ -131,7 +129,6 @@ update-desktop-database ~/.local/share/applications/
 Depending on your operating system, the main _WSJT-X_ window will look
 something like this:
 
-image::Windows_Dark.png[align="center"]
 
 [[TRANSCEIVER]]
 == Transceiver Setup

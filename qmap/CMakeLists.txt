@@ -13,10 +13,6 @@ set (qmap_CXXSRCS
   widegraph.cpp
   )
 
-if (WIN32)
-  set (qmap_CXXSRCS ${qmap_CXXSRCS})
-endif (WIN32)
-
 set (qmap_UISRCS
   about.ui
   astro.ui
@@ -38,28 +34,6 @@ add_subdirectory (libqmap)
 # UI generation
 qt5_wrap_ui (qmap_GENUISRCS ${qmap_UISRCS})
 
-add_executable (qmap ${qmap_CXXSRCS} ${qmap_CSRCS} ${qmap_GENUISRCS} qmap.rc)
+add_executable (qmap ${qmap_CXXSRCS} ${qmap_CSRCS} ${qmap_GENUISRCS})
 target_include_directories (qmap PRIVATE ${CMAKE_SOURCE_DIR} ${FFTW3_INCLUDE_DIRS})
 target_link_libraries (qmap wsjt_qt qmap_impl ${FFTW3_LIBRARIES} Qt5::Widgets Qt5::Network Usb::Usb)
-
-if (WSJT_CREATE_WINMAIN)
-  set_target_properties (qmap PROPERTIES WIN32_EXECUTABLE ON)
-endif (WSJT_CREATE_WINMAIN)
-
-if (WIN32)
-  install (
-    CODE "get_filename_component (_path \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/wsjtx_dir.txt\" REALPATH)
-  if (WIN32)
-    set (_separator \"\\\\\")
-  else ()
-    set (_separator \"/\")
-  endif ()
-  file (WRITE \"\${_path}\" \".\${_separator}\\n\")"
-    )
-
-  install (
-    TARGETS qmap
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT runtime
-    BUNDLE DESTINATION . COMPONENT runtime
-    )
-endif ()
