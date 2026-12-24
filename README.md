@@ -20,19 +20,25 @@ What began as a targeted `i386` fix naturally led to decoupling the engine from 
 ## Decoupling Roadmap
 
 See [`DECOUPLING_PLAN.md`](DECOUPLING_PLAN.md) for the full 4-phase plan:
-- **Phase 1 (in progress):** Headless `Engine/EngineConfig` + `Engine/RigController` + standalone `forkedjt-rig-probe` (`QtCore` / `QtMultimedia` / `QtNetwork` / `QtSerialPort` only — zero `QtWidgets` or `QtGui`).
-- **Phase 2:** Extract `ForkedJTEngine` (audio, `jt9`/`wsprd` subprocesses, slot scheduler, AutoSeq, spectrum frames) from `widgets/mainwindow.cpp`.
+- **Phase 1 (done):** Headless `Engine/EngineConfig` + `Engine/RigController` + standalone `forkedjt-rig-probe` (`QtCore` / `QtMultimedia` / `QtNetwork` / `QtSerialPort` — zero `QtWidgets`).
+- **Phase 2 (done):** Headless `Engine/ForkedJTEngine` + `Engine/ToneGenerator` + pure-C `fil4_` (`Engine/fil4_compat.c`) + live FT8/FT4 CLI receiver `forkedjt-rx` (plain text and `--json` NDJSON events, verified live off-the-air on a QRP Labs QDX with `env -u DISPLAY`).
 - **Phase 3:** Headless daemon `forkedjtd` exposing JSON-RPC + binary FFT waterfall frames over WebSocket.
 - **Phase 4:** Thin frontends (Web UI, TUI, FLTK).
 
-## Building the Headless Phase 1 Engine Probe
+## Building the Headless Engine & CLI Tools
 
 ```bash
 mkdir -p build-engine && cd build-engine
 cmake ../Engine -DCMAKE_BUILD_TYPE=Release
 make -j1
-./forkedjt-rig-probe --list-audio
-./forkedjt-rig-probe --ptt-test 3
+
+# Phase 1: list ALSA devices & test CAT PTT (zero QtWidgets / X11)
+env -u DISPLAY ./forkedjt-rig-probe --list-audio
+env -u DISPLAY ./forkedjt-rig-probe --ptt-test 3
+
+# Phase 2: live headless FT8/FT4 receiver & decoder (requires jt9 binary)
+env -u DISPLAY ./forkedjt-rx --mode FT8 --freq 14074000 --duration 45
+env -u DISPLAY ./forkedjt-rx --mode FT8 --json
 ```
 
 ## License & Attribution

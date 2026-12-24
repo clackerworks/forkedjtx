@@ -24,7 +24,7 @@ Extracted out of `Configuration.hpp` / `Configuration.cpp` (3,921 lines):
 
 ---
 
-## Phase 2 — Extract `ForkedJTEngine` from `widgets/mainwindow.cpp`
+## Phase 2 (Done) — Extract `ForkedJTEngine` from `widgets/mainwindow.cpp`
 Move non-UI subsystems out of `MainWindow` (11,714 lines) into `Engine/ForkedJTEngine.{hpp,cpp}`:
 1. **Audio & DSP pipeline**: `SoundInput` -> `Detector` -> `QSharedMemory` (`dec_data_t` in `commons.h`), `Modulator` -> `SoundOutput`.
 2. **Decoder orchestration**: `jt9` and `wsprd` `QProcess` lifecycle + stdout parsing (`DecodedText`).
