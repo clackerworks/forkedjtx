@@ -1,7 +1,8 @@
-#include "ForkedJTEngine.hpp"
+#include "ForkedJTXEngine.hpp"
 
 #include <cmath>
 #include <cstring>
+#include <fftw3.h>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -14,7 +15,7 @@
 
 extern dec_data_t dec_data;
 
-namespace forkedjt {
+namespace forkedjtx {
 
 QJsonObject DecodedMessage::to_json() const
 {
@@ -31,7 +32,7 @@ QJsonObject DecodedMessage::to_json() const
   };
 }
 
-ForkedJTEngine::ForkedJTEngine(EngineConfig * config, QObject * parent)
+ForkedJTXEngine::ForkedJTXEngine(EngineConfig * config, QObject * parent)
   : QObject(parent)
   , config_(config)
   , rig_(config, this)
@@ -39,30 +40,81 @@ ForkedJTEngine::ForkedJTEngine(EngineConfig * config, QObject * parent)
   , detector_(12000u, 15.0, 4u, this)
   , tone_gen_(48000u, this)
 {
-  shm_key_ = QStringLiteral("forkedjt_%1").arg(QCoreApplication::applicationPid());
+  shm_key_ = QStringLiteral("forkedjtx_%1").arg(QCoreApplication::applicationPid());
   data_dir_ = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-              + QStringLiteral("/forkedjt");
+              + QStringLiteral("/forkedjtx");
 
-  connect(&detector_, &Detector::framesWritten, this, &ForkedJTEngine::on_frames_written);
-  connect(&sound_in_, &SoundInput::error, this, &ForkedJTEngine::error_occurred);
-  connect(&sound_in_, &SoundInput::status, this, &ForkedJTEngine::status_message);
-  connect(&sound_out_, &SoundOutput::error, this, &ForkedJTEngine::error_occurred);
+  init_spectrum_fft();
 
-  connect(&proc_jt9_, &QProcess::readyReadStandardOutput, this, &ForkedJTEngine::on_jt9_stdout);
-  connect(&proc_jt9_, &QProcess::readyReadStandardError, this, &ForkedJTEngine::on_jt9_stderr);
+  connect(&detector_, &Detector::framesWritten, this, &ForkedJTXEngine::on_frames_written);
+  connect(&sound_in_, &SoundInput::error, this, &ForkedJTXEngine::error_occurred);
+  connect(&sound_in_, &SoundInput::status, this, &ForkedJTXEngine::status_message);
+  connect(&sound_out_, &SoundOutput::error, this, &ForkedJTXEngine::error_occurred);
+
+  connect(&proc_jt9_, &QProcess::readyReadStandardOutput, this, &ForkedJTXEngine::on_jt9_stdout);
+  connect(&proc_jt9_, &QProcess::readyReadStandardError, this, &ForkedJTXEngine::on_jt9_stderr);
   connect(&proc_jt9_, static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),
-          this, &ForkedJTEngine::on_jt9_finished);
+          this, &ForkedJTXEngine::on_jt9_finished);
 
-  connect(&rig_, &RigController::rig_update, this, &ForkedJTEngine::on_rig_update);
-  connect(&rig_, &RigController::rig_failure, this, &ForkedJTEngine::on_rig_failure);
+  connect(&rig_, &RigController::rig_update, this, &ForkedJTXEngine::on_rig_update);
+  connect(&rig_, &RigController::rig_failure, this, &ForkedJTXEngine::on_rig_failure);
 }
 
-ForkedJTEngine::~ForkedJTEngine()
+ForkedJTXEngine::~ForkedJTXEngine()
 {
   stop();
+  destroy_spectrum_fft();
 }
 
-void ForkedJTEngine::set_mode_name(QString const& mode)
+void ForkedJTXEngine::init_spectrum_fft()
+{
+  fft_in_ = fftwf_alloc_real(kSpectrumFftSize);
+  fft_out_ = reinterpret_cast<float (*)[2]>(fftwf_alloc_complex(kSpectrumFftSize / 2 + 1));
+  fft_plan_ = fftwf_plan_dft_r2c_1d(kSpectrumFftSize, fft_in_,
+                                    reinterpret_cast<fftwf_complex *>(fft_out_), FFTW_ESTIMATE);
+  hann_win_.resize(kSpectrumFftSize);
+  constexpr double kTwoPi = 6.28318530717958647692;
+  for (int i = 0; i < kSpectrumFftSize; ++i) {
+    hann_win_[i] = static_cast<float>(0.5 * (1.0 - std::cos(kTwoPi * i / (kSpectrumFftSize - 1))));
+  }
+}
+
+void ForkedJTXEngine::destroy_spectrum_fft()
+{
+  if (fft_plan_) { fftwf_destroy_plan(fft_plan_); fft_plan_ = nullptr; }
+  if (fft_in_) { fftwf_free(fft_in_); fft_in_ = nullptr; }
+  if (fft_out_) { fftwf_free(fft_out_); fft_out_ = nullptr; }
+}
+
+void ForkedJTXEngine::compute_spectrum(int kin)
+{
+  if (!fft_plan_ || kin < kSpectrumFftSize) return;
+  int start = kin - kSpectrumFftSize;
+  for (int i = 0; i < kSpectrumFftSize; ++i) {
+    fft_in_[i] = static_cast<float>(dec_data.d2[start + i]) * hann_win_[i];
+  }
+  fftwf_execute(fft_plan_);
+
+  constexpr float kMinDb = 0.0f;
+  constexpr float kMaxDb = 100.0f;
+  constexpr float kNorm = 2.0f / static_cast<float>(kSpectrumFftSize);
+  constexpr float kDfHz = 12000.0f / static_cast<float>(kSpectrumFftSize);
+
+  QByteArray bins(kSpectrumBins, '\0');
+  auto * out = reinterpret_cast<quint8 *>(bins.data());
+  for (int b = 0; b < kSpectrumBins; ++b) {
+    float re = fft_out_[b][0] * kNorm;
+    float im = fft_out_[b][1] * kNorm;
+    float pwr = re * re + im * im;
+    float db = (pwr > 1.0e-6f) ? (10.0f * std::log10(pwr)) : 0.0f;
+    float norm = (db - kMinDb) / (kMaxDb - kMinDb);
+    int v = static_cast<int>(std::lround(norm * 255.0f));
+    out[b] = static_cast<quint8>(qBound(0, v, 255));
+  }
+  Q_EMIT spectrum_frame(bins, kDfHz, kMinDb, kMaxDb);
+}
+
+void ForkedJTXEngine::set_mode_name(QString const& mode)
 {
   auto m = mode.trimmed().toUpper();
   if (m == QLatin1String("FT4")) {
@@ -78,24 +130,24 @@ void ForkedJTEngine::set_mode_name(QString const& mode)
   detector_.setBlockSize(samples_per_fft_);
 }
 
-void ForkedJTEngine::set_decode_depth(int depth)
+void ForkedJTXEngine::set_decode_depth(int depth)
 {
   decode_depth_ = qBound(1, depth, 3);
 }
 
-void ForkedJTEngine::set_rx_tx_freq(int rx_hz, int tx_hz)
+void ForkedJTXEngine::set_rx_tx_freq(int rx_hz, int tx_hz)
 {
   rx_freq_hz_ = rx_hz;
   tx_freq_hz_ = tx_hz;
 }
 
-void ForkedJTEngine::set_decode_band_limits(int low_hz, int high_hz)
+void ForkedJTXEngine::set_decode_band_limits(int low_hz, int high_hz)
 {
   nfa_ = low_hz;
   nfb_ = high_hz;
 }
 
-QString ForkedJTEngine::find_jt9_binary() const
+QString ForkedJTXEngine::find_jt9_binary() const
 {
   if (!jt9_path_.isEmpty() && QFileInfo::exists(jt9_path_)) {
     return jt9_path_;
@@ -115,7 +167,7 @@ QString ForkedJTEngine::find_jt9_binary() const
   return QString();
 }
 
-bool ForkedJTEngine::init_shared_memory()
+bool ForkedJTXEngine::init_shared_memory()
 {
   if (mem_jt9_.isAttached()) {
     mem_jt9_.detach();
@@ -139,7 +191,7 @@ bool ForkedJTEngine::init_shared_memory()
   return true;
 }
 
-bool ForkedJTEngine::start_jt9_process()
+bool ForkedJTXEngine::start_jt9_process()
 {
   QString jt9_bin = find_jt9_binary();
   if (jt9_bin.isEmpty()) {
@@ -172,7 +224,7 @@ bool ForkedJTEngine::start_jt9_process()
   return true;
 }
 
-void ForkedJTEngine::stop_jt9_process()
+void ForkedJTXEngine::stop_jt9_process()
 {
   if (proc_jt9_.state() != QProcess::NotRunning) {
     to_jt9(0, 999, 1); // signal jt9a.f90 clean exit
@@ -189,7 +241,7 @@ void ForkedJTEngine::stop_jt9_process()
   }
 }
 
-void ForkedJTEngine::to_jt9(qint32 n, qint32 istart, qint32 idone)
+void ForkedJTXEngine::to_jt9(qint32 n, qint32 istart, qint32 idone)
 {
   if (!mem_jt9_.isAttached()) return;
   if (auto * dd = reinterpret_cast<dec_data_t *>(mem_jt9_.data())) {
@@ -201,7 +253,7 @@ void ForkedJTEngine::to_jt9(qint32 n, qint32 istart, qint32 idone)
   }
 }
 
-bool ForkedJTEngine::start()
+bool ForkedJTXEngine::start()
 {
   if (running_) return true;
   if (!config_) {
@@ -218,8 +270,11 @@ bool ForkedJTEngine::start()
   detector_.setTRPeriod(tr_period_);
   detector_.setBlockSize(samples_per_fft_);
 
-  // Resolve both audio devices BEFORE starting capture: Qt5 libqtaudio_alsa
-  // availableDevices() breaks an already-running QAlsaAudioInput stream.
+  // Cache device lists & resolve both audio devices BEFORE starting capture:
+  // Qt5 libqtaudio_alsa availableDevices() breaks an active QAlsaAudioInput stream.
+  cached_audio_inputs_ = EngineConfig::available_audio_devices(QAudio::AudioInput);
+  cached_audio_outputs_ = EngineConfig::available_audio_devices(QAudio::AudioOutput);
+
   auto in_dev = config_->resolve_audio_input();
   auto out_dev = config_->resolve_audio_output();
   sound_out_.setFormat(out_dev, config_->audio_output_channel() == AudioDevice::Mono ? 1u : 2u, 4096);
@@ -245,7 +300,7 @@ bool ForkedJTEngine::start()
   return true;
 }
 
-void ForkedJTEngine::stop()
+void ForkedJTXEngine::stop()
 {
   if (!running_) return;
   running_ = false;
@@ -260,7 +315,7 @@ void ForkedJTEngine::stop()
   Q_EMIT stopped();
 }
 
-void ForkedJTEngine::set_dial_frequency(Radio::Frequency hz)
+void ForkedJTXEngine::set_dial_frequency(Radio::Frequency hz)
 {
   dial_freq_hz_ = hz;
   if (use_rig_) {
@@ -268,7 +323,14 @@ void ForkedJTEngine::set_dial_frequency(Radio::Frequency hz)
   }
 }
 
-void ForkedJTEngine::start_tune(double audio_hz)
+void ForkedJTXEngine::set_ptt(bool on)
+{
+  if (use_rig_) {
+    rig_.set_ptt(on);
+  }
+}
+
+void ForkedJTXEngine::start_tune(double audio_hz)
 {
   if (!running_ || transmitting_) return;
   tone_gen_.set_frequency(audio_hz);
@@ -282,7 +344,7 @@ void ForkedJTEngine::start_tune(double audio_hz)
   Q_EMIT tx_state_changed(true);
 }
 
-void ForkedJTEngine::stop_tune()
+void ForkedJTXEngine::stop_tune()
 {
   if (!transmitting_) return;
   sound_out_.stop();
@@ -294,7 +356,7 @@ void ForkedJTEngine::stop_tune()
   Q_EMIT tx_state_changed(false);
 }
 
-void ForkedJTEngine::compute_rx_level(int kin)
+void ForkedJTXEngine::compute_rx_level(int kin)
 {
   int start = qMax(0, kin - samples_per_fft_);
   int count = kin - start;
@@ -310,11 +372,12 @@ void ForkedJTEngine::compute_rx_level(int kin)
   Q_EMIT rx_level_changed(db);
 }
 
-void ForkedJTEngine::on_frames_written(qint64 kin64)
+void ForkedJTXEngine::on_frames_written(qint64 kin64)
 {
   int kin = static_cast<int>(kin64);
   if (kin <= 0) return;
   compute_rx_level(kin);
+  compute_spectrum(kin);
 
   int ihsym = kin / samples_per_fft_;
   last_ihsym_ = ihsym;
@@ -324,7 +387,7 @@ void ForkedJTEngine::on_frames_written(qint64 kin64)
     if (ihsym == 41 || ihsym == 47) {
       trigger_decode(ihsym, kin, false);
     } else if (ihsym == 50) {
-      trigger_decode(ihsym, kin, true); // queue full-slot pass if earlier pass still running
+      trigger_decode(ihsym, kin, true);
     }
   } else if (mode_name_ == QLatin1String("FT4")) {
     if (ihsym == 21) {
@@ -333,7 +396,7 @@ void ForkedJTEngine::on_frames_written(qint64 kin64)
   }
 }
 
-void ForkedJTEngine::populate_params(ParamsBlock & p, int ihsym, int kin, int & nutc_out)
+void ForkedJTXEngine::populate_params(ParamsBlock & p, int ihsym, int kin, int & nutc_out)
 {
   qint64 period_ms = static_cast<qint64>(tr_period_ * 1000.0);
   qint64 now_ms = QDateTime::currentMSecsSinceEpoch();
@@ -398,7 +461,7 @@ void ForkedJTEngine::populate_params(ParamsBlock & p, int ihsym, int kin, int & 
   copy_padded(p.hisgrid, sizeof(p.hisgrid), QString());
 }
 
-void ForkedJTEngine::trigger_decode(int ihsym, int kin, bool queue_if_busy)
+void ForkedJTXEngine::trigger_decode(int ihsym, int kin, bool queue_if_busy)
 {
   if (!mem_jt9_.isAttached()) return;
 
@@ -422,7 +485,7 @@ void ForkedJTEngine::trigger_decode(int ihsym, int kin, bool queue_if_busy)
   dispatch_decode(p, dec_data.d2, kin, last_rx_db_);
 }
 
-void ForkedJTEngine::dispatch_decode(ParamsBlock const& p, short int const * samples, int kin, double rx_db)
+void ForkedJTXEngine::dispatch_decode(ParamsBlock const& p, short int const * samples, int kin, double rx_db)
 {
   if (!mem_jt9_.isAttached()) return;
 
@@ -453,7 +516,7 @@ void ForkedJTEngine::dispatch_decode(ParamsBlock const& p, short int const * sam
   to_jt9(p.nzhsym, 1, -1);
 }
 
-void ForkedJTEngine::on_jt9_stdout()
+void ForkedJTXEngine::on_jt9_stdout()
 {
   while (proc_jt9_.canReadLine()) {
     QByteArray raw = proc_jt9_.readLine();
@@ -462,7 +525,7 @@ void ForkedJTEngine::on_jt9_stdout()
     }
     QString line = QString::fromLatin1(raw);
     if (line.contains(QStringLiteral("<DecodeFinished>"))) {
-      to_jt9(last_ihsym_, -1, 1); // acknowledge completion to jt9a.f90
+      to_jt9(last_ihsym_, -1, 1);
       decoder_busy_ = false;
       Q_EMIT decode_cycle_finished(decodes_in_period_);
       if (has_pending_decode_ && running_) {
@@ -485,14 +548,20 @@ void ForkedJTEngine::on_jt9_stdout()
     msg.dt = std::round(static_cast<double>(dt.dt()) * 10.0) / 10.0;
     msg.freq_hz = dt.frequencyOffset();
     msg.mode = mode_name_;
-    msg.message = dt.messageWords().join(QChar(' '));
+    auto words = dt.messageWords();
+    msg.message = words.isEmpty() ? line.mid(24).trimmed() : words.first().trimmed();
     msg.dial_freq_hz = dial_freq_hz_;
     msg.is_cq = !dt.CQersCall().isEmpty();
+
+    recent_decodes_.append(msg);
+    if (recent_decodes_.size() > kMaxRecentDecodes) {
+      recent_decodes_.remove(0, recent_decodes_.size() - kMaxRecentDecodes);
+    }
     Q_EMIT decode_received(msg);
   }
 }
 
-void ForkedJTEngine::on_jt9_stderr()
+void ForkedJTXEngine::on_jt9_stderr()
 {
   auto err = QString::fromLocal8Bit(proc_jt9_.readAllStandardError()).trimmed();
   if (!err.isEmpty()) {
@@ -500,7 +569,7 @@ void ForkedJTEngine::on_jt9_stderr()
   }
 }
 
-void ForkedJTEngine::on_jt9_finished(int exit_code, QProcess::ExitStatus status)
+void ForkedJTXEngine::on_jt9_finished(int exit_code, QProcess::ExitStatus status)
 {
   decoder_busy_ = false;
   if (running_) {
@@ -509,20 +578,21 @@ void ForkedJTEngine::on_jt9_finished(int exit_code, QProcess::ExitStatus status)
   }
 }
 
-void ForkedJTEngine::on_rig_update(Transceiver::TransceiverState const& state)
+void ForkedJTXEngine::on_rig_update(Transceiver::TransceiverState const& state)
 {
+  last_rig_state_ = state;
   if (state.online() && state.frequency() > 0) {
     dial_freq_hz_ = state.frequency();
   }
   Q_EMIT rig_state_changed(state);
 }
 
-void ForkedJTEngine::on_rig_failure(QString const& reason)
+void ForkedJTXEngine::on_rig_failure(QString const& reason)
 {
   Q_EMIT error_occurred(QStringLiteral("Rig failure: %1").arg(reason));
 }
 
-QJsonObject ForkedJTEngine::status_json() const
+QJsonObject ForkedJTXEngine::status_json() const
 {
   return QJsonObject {
     {QStringLiteral("running"), running_},
@@ -532,10 +602,22 @@ QJsonObject ForkedJTEngine::status_json() const
     {QStringLiteral("dial_freq_hz"), static_cast<qint64>(dial_freq_hz_)},
     {QStringLiteral("rx_freq_hz"), rx_freq_hz_},
     {QStringLiteral("tx_freq_hz"), tx_freq_hz_},
-    {QStringLiteral("rx_level_db"), last_rx_db_},
+    {QStringLiteral("rx_level_db"), std::round(last_rx_db_ * 10.0) / 10.0},
     {QStringLiteral("transmitting"), transmitting_},
-    {QStringLiteral("rig_online"), rig_.is_online()}
+    {QStringLiteral("rig_online"), rig_.is_online()},
+    {QStringLiteral("ptt"), last_rig_state_.ptt()},
+    {QStringLiteral("recent_decodes_count"), recent_decodes_.size()}
   };
 }
 
-} // namespace forkedjt
+QJsonArray ForkedJTXEngine::recent_decodes_json(int limit) const
+{
+  QJsonArray arr;
+  int start = qMax(0, recent_decodes_.size() - qMax(0, limit));
+  for (int i = start; i < recent_decodes_.size(); ++i) {
+    arr.append(recent_decodes_[i].to_json());
+  }
+  return arr;
+}
+
+} // namespace forkedjtx

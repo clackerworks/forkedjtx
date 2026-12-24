@@ -1,12 +1,15 @@
-#ifndef FORKEDJT_ENGINE_HPP_
-#define FORKEDJT_ENGINE_HPP_
+#ifndef FORKEDJTX_ENGINE_HPP_
+#define FORKEDJTX_ENGINE_HPP_
 
-#include <QObject>
-#include <QString>
+#include <QByteArray>
+#include <QJsonArray>
 #include <QJsonObject>
+#include <QObject>
 #include <QProcess>
-#include <QSharedMemory>
 #include <QSet>
+#include <QSharedMemory>
+#include <QString>
+#include <QStringList>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QVector>
@@ -20,7 +23,9 @@
 #include "Audio/soundout.h"
 #include "Detector/Detector.hpp"
 
-namespace forkedjt {
+struct fftwf_plan_s;
+
+namespace forkedjtx {
 
 struct DecodedMessage
 {
@@ -39,14 +44,17 @@ struct DecodedMessage
 
 // Headless digital-mode engine (QCoreApplication-compatible, zero QtWidgets).
 // Owns EngineConfig, RigController, SoundInput/Detector, SoundOutput/ToneGenerator,
-// QSharedMemory (dec_data_t), and the jt9 decoder subprocess.
-class ForkedJTEngine final : public QObject
+// FFT spectrum calculation, QSharedMemory (dec_data_t), and the jt9 subprocess.
+class ForkedJTXEngine final : public QObject
 {
   Q_OBJECT
 
 public:
-  explicit ForkedJTEngine(EngineConfig * config, QObject * parent = nullptr);
-  ~ForkedJTEngine() override;
+  static constexpr int kSpectrumFftSize = 2048;
+  static constexpr int kSpectrumBins = 512; // 0 .. 3000 Hz at 12000/2048 = 5.859375 Hz/bin
+
+  explicit ForkedJTXEngine(EngineConfig * config, QObject * parent = nullptr);
+  ~ForkedJTXEngine() override;
 
   void set_jt9_path(QString const& path) { jt9_path_ = path; }
   void set_data_dir(QString const& dir) { data_dir_ = dir; }
@@ -61,15 +69,25 @@ public:
   double tr_period() const { return tr_period_; }
   bool is_running() const { return running_; }
   bool is_transmitting() const { return transmitting_; }
+  double last_rx_db() const { return last_rx_db_; }
+  EngineConfig * config() { return config_; }
   RigController * rig_controller() { return &rig_; }
+  Transceiver::TransceiverState last_rig_state() const { return last_rig_state_; }
+
+  // Cached before audio capture starts (calling QAudioDeviceInfo::availableDevices()
+  // while ALSA capture is active breaks Qt5 libqtaudio_alsa).
+  QStringList cached_audio_inputs() const { return cached_audio_inputs_; }
+  QStringList cached_audio_outputs() const { return cached_audio_outputs_; }
 
   QJsonObject status_json() const;
+  QJsonArray recent_decodes_json(int limit = 100) const;
 
 public Q_SLOTS:
   bool start();
   void stop();
 
   void set_dial_frequency(Radio::Frequency hz);
+  void set_ptt(bool on);
   void start_tune(double audio_hz = 1500.0);
   void stop_tune();
 
@@ -78,6 +96,7 @@ Q_SIGNALS:
   void stopped();
   void rig_state_changed(Transceiver::TransceiverState const& state);
   void rx_level_changed(double db);
+  void spectrum_frame(QByteArray const& bins_u8, float df_hz, float min_db, float max_db);
   void decode_received(DecodedMessage const& msg);
   void decode_cycle_finished(int total_in_period);
   void tx_state_changed(bool transmitting);
@@ -94,6 +113,11 @@ private Q_SLOTS:
 
 private:
   using ParamsBlock = decltype(dec_data_t::params);
+
+  void init_spectrum_fft();
+  void destroy_spectrum_fft();
+  void compute_spectrum(int kin);
+
   QString find_jt9_binary() const;
   bool init_shared_memory();
   bool start_jt9_process();
@@ -118,6 +142,9 @@ private:
   QString data_dir_;
   QString shm_key_;
 
+  QStringList cached_audio_inputs_;
+  QStringList cached_audio_outputs_;
+
   QString mode_name_ {"FT8"};
   int decode_depth_ {3};
   double tr_period_ {15.0};
@@ -128,6 +155,7 @@ private:
   int nfb_ {3000};
 
   Radio::Frequency dial_freq_hz_ {0};
+  Transceiver::TransceiverState last_rig_state_;
   double last_rx_db_ {-99.0};
   bool use_rig_ {true};
   bool running_ {false};
@@ -137,16 +165,21 @@ private:
   int active_period_utc_ {-1};
   int decodes_in_period_ {0};
   QSet<QString> seen_in_period_;
+  QVector<DecodedMessage> recent_decodes_;
+  static constexpr int kMaxRecentDecodes = 200;
 
-  // Snapshot buffer so the final full-slot decode (ihsym=50) is never dropped
-  // when an earlier pass is still finishing on slower CPUs.
   bool has_pending_decode_ {false};
   ParamsBlock pending_params_ {};
   QVector<short int> pending_d2_;
   int pending_kin_ {0};
   double pending_rx_db_ {-99.0};
+
+  float * fft_in_ {nullptr};
+  float (*fft_out_)[2] {nullptr};
+  fftwf_plan_s * fft_plan_ {nullptr};
+  QVector<float> hann_win_;
 };
 
-} // namespace forkedjt
+} // namespace forkedjtx
 
-#endif // FORKEDJT_ENGINE_HPP_
+#endif // FORKEDJTX_ENGINE_HPP_

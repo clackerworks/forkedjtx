@@ -34,13 +34,13 @@ static void register_engine_metatypes()
 int main(int argc, char *argv[])
 {
   QCoreApplication app(argc, argv);
-  app.setApplicationName(QStringLiteral("forkedjt-rig-probe"));
+  app.setApplicationName(QStringLiteral("forkedjtx-rig-probe"));
   app.setApplicationVersion(QStringLiteral("0.1.0"));
 
   register_engine_metatypes();
 
   QCommandLineParser parser;
-  parser.setApplicationDescription(QStringLiteral("Headless Phase 1 rig/audio probe for forkedjt (zero QtWidgets)"));
+  parser.setApplicationDescription(QStringLiteral("Headless Phase 1 rig/audio probe for forkedjtx (zero QtWidgets)"));
   parser.addHelpOption();
   parser.addVersionOption();
 
@@ -67,7 +67,7 @@ int main(int argc, char *argv[])
   QTextStream err(stderr);
 
   QSettings settings(parser.value(cfgOpt), QSettings::IniFormat);
-  forkedjt::EngineConfig config(&settings);
+  forkedjtx::EngineConfig config(&settings);
   config.load();
 
   out << "=== EngineConfig JSON ===" << Qt::endl;
@@ -76,11 +76,11 @@ int main(int argc, char *argv[])
 
   if (parser.isSet(listAudioOpt)) {
     out << "=== Audio Inputs ===" << Qt::endl;
-    for (auto const& d : forkedjt::EngineConfig::available_audio_devices(QAudio::AudioInput)) {
+    for (auto const& d : forkedjtx::EngineConfig::available_audio_devices(QAudio::AudioInput)) {
       out << "  " << d << Qt::endl;
     }
     out << "=== Audio Outputs ===" << Qt::endl;
-    for (auto const& d : forkedjt::EngineConfig::available_audio_devices(QAudio::AudioOutput)) {
+    for (auto const& d : forkedjtx::EngineConfig::available_audio_devices(QAudio::AudioOutput)) {
       out << "  " << d << Qt::endl;
     }
     return 0;
@@ -93,14 +93,14 @@ int main(int argc, char *argv[])
   int pttSeconds = parser.value(pttOpt).toInt();
   bool pttStarted = false;
 
-  forkedjt::RigController rig(&config);
+  forkedjtx::RigController rig(&config);
 
-  QObject::connect(&rig, &forkedjt::RigController::rig_failure, &app, [&](QString const& reason) {
+  QObject::connect(&rig, &forkedjtx::RigController::rig_failure, &app, [&](QString const& reason) {
     err << "RIG FAILURE: " << reason << Qt::endl;
     app.exit(1);
   });
 
-  QObject::connect(&rig, &forkedjt::RigController::rig_update, &app, [&](Transceiver::TransceiverState const& st) {
+  QObject::connect(&rig, &forkedjtx::RigController::rig_update, &app, [&](Transceiver::TransceiverState const& st) {
     out << "RIG UPDATE: online=" << (st.online() ? "true" : "false")
         << " freq=" << st.frequency()
         << " mode=" << st.mode()

@@ -1,11 +1,11 @@
-#ifndef FORKEDJT_TONE_GENERATOR_HPP_
-#define FORKEDJT_TONE_GENERATOR_HPP_
+#ifndef FORKEDJTX_TONE_GENERATOR_HPP_
+#define FORKEDJTX_TONE_GENERATOR_HPP_
 
 #include <cmath>
 #include <cstdint>
 #include "Audio/AudioDevice.hpp"
 
-namespace forkedjt {
+namespace forkedjtx {
 
 // Minimal headless sine-tone AudioDevice for Tune/TX testing (48 kHz S16_LE).
 class ToneGenerator final : public AudioDevice
@@ -58,6 +58,6 @@ private:
   double phase_ {0.0};
 };
 
-} // namespace forkedjt
+} // namespace forkedjtx
 
-#endif // FORKEDJT_TONE_GENERATOR_HPP_
+#endif // FORKEDJTX_TONE_GENERATOR_HPP_

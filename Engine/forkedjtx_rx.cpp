@@ -11,7 +11,7 @@
 #include <QTimer>
 
 #include "EngineConfig.hpp"
-#include "ForkedJTEngine.hpp"
+#include "ForkedJTXEngine.hpp"
 #include "Radio.hpp"
 #include "Transceiver/Transceiver.hpp"
 #include "Transceiver/TransceiverFactory.hpp"
@@ -48,12 +48,12 @@ int main(int argc, char *argv[])
   std::signal(SIGINT, handle_sigint);
   std::signal(SIGTERM, handle_sigint);
 
-  app.setApplicationName(QStringLiteral("forkedjt-rx"));
+  app.setApplicationName(QStringLiteral("forkedjtx-rx"));
   app.setApplicationVersion(QStringLiteral("0.2.0"));
   register_metatypes();
 
   QCommandLineParser parser;
-  parser.setApplicationDescription(QStringLiteral("Headless FT8/FT4 receiver/decoder powered by ForkedJTEngine"));
+  parser.setApplicationDescription(QStringLiteral("Headless FT8/FT4 receiver/decoder powered by ForkedJTXEngine"));
   parser.addHelpOption();
   parser.addVersionOption();
 
@@ -95,24 +95,24 @@ int main(int argc, char *argv[])
   }
 
   QSettings settings(parser.value(cfgOpt), QSettings::IniFormat);
-  forkedjt::EngineConfig config(&settings);
+  forkedjtx::EngineConfig config(&settings);
   config.load();
 
-  forkedjt::ForkedJTEngine engine(&config);
+  forkedjtx::ForkedJTXEngine engine(&config);
   engine.set_mode_name(parser.value(modeOpt));
   engine.set_decode_depth(parser.value(depthOpt).toInt());
   if (parser.isSet(jt9Opt)) engine.set_jt9_path(parser.value(jt9Opt));
   if (parser.isSet(noRigOpt)) engine.set_use_rig(false);
 
-  QObject::connect(&engine, &forkedjt::ForkedJTEngine::status_message, &app, [&](QString const& m) {
+  QObject::connect(&engine, &forkedjtx::ForkedJTXEngine::status_message, &app, [&](QString const& m) {
     err << "[status] " << m << Qt::endl;
   });
-  QObject::connect(&engine, &forkedjt::ForkedJTEngine::error_occurred, &app, [&](QString const& e) {
+  QObject::connect(&engine, &forkedjtx::ForkedJTXEngine::error_occurred, &app, [&](QString const& e) {
     err << "[error] " << e << Qt::endl;
   });
 
   bool freq_applied = false;
-  QObject::connect(&engine, &forkedjt::ForkedJTEngine::rig_state_changed, &app, [&](Transceiver::TransceiverState const& st) {
+  QObject::connect(&engine, &forkedjtx::ForkedJTXEngine::rig_state_changed, &app, [&](Transceiver::TransceiverState const& st) {
     if (st.online() && !freq_applied && parser.isSet(freqOpt)) {
       freq_applied = true;
       engine.set_dial_frequency(parser.value(freqOpt).toULongLong());
@@ -131,13 +131,13 @@ int main(int argc, char *argv[])
   });
 
   int level_tick = 0;
-  QObject::connect(&engine, &forkedjt::ForkedJTEngine::rx_level_changed, &app, [&](double db) {
+  QObject::connect(&engine, &forkedjtx::ForkedJTXEngine::rx_level_changed, &app, [&](double db) {
     if ((++level_tick == 1 || level_tick % 10 == 0) && !json_mode) {
       err << "[rx] level=" << QString::number(db, 'f', 1) << " dB" << Qt::endl;
     }
   });
 
-  QObject::connect(&engine, &forkedjt::ForkedJTEngine::decode_received, &app, [&](forkedjt::DecodedMessage const& msg) {
+  QObject::connect(&engine, &forkedjtx::ForkedJTXEngine::decode_received, &app, [&](forkedjtx::DecodedMessage const& msg) {
     if (json_mode) {
       QJsonObject ev = msg.to_json();
       ev.insert(QStringLiteral("event"), QStringLiteral("decode"));
@@ -148,7 +148,7 @@ int main(int argc, char *argv[])
     out.flush();
   });
 
-  QObject::connect(&engine, &forkedjt::ForkedJTEngine::decode_cycle_finished, &app, [&](int total) {
+  QObject::connect(&engine, &forkedjtx::ForkedJTXEngine::decode_cycle_finished, &app, [&](int total) {
     if (json_mode) {
       QJsonObject ev {
         {QStringLiteral("event"), QStringLiteral("decode_finished")},

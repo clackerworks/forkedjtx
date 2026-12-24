@@ -1,6 +1,6 @@
-# forkedjt
+# forkedjtx
 
-**forkedjt** is a GPLv3 fork of [WSJT-X](https://sourceforge.net/projects/wsjt/) (originally by Joe Taylor K1JT, Steve Franke K9AN, Bill Somerville G4WJS, and contributors) aimed at decoupling the weak-signal digital mode radio/DSP engine into a lightweight headless daemon (**`forkedjtd`**) driven by thin frontends (Web UI, TUI, or FLTK).
+**forkedjtx** is a GPLv3 fork of [WSJT-X](https://sourceforge.net/projects/wsjt/) (originally by Joe Taylor K1JT, Steve Franke K9AN, Bill Somerville G4WJS, and contributors) aimed at decoupling the weak-signal digital mode radio/DSP engine into a lightweight headless daemon (**`forkedjtxd`**) driven by thin frontends (Web UI, TUI, or FLTK).
 
 ## Origin: The Debian Trixie `i386` + `libhamlib4t64` Bug
 
@@ -15,17 +15,17 @@ This fork started while debugging a QRP Labs QDX transceiver on a 32-bit `i386` 
 
 Compiling all of WSJT-X with `-D_TIME_BITS=64` would break ABI compatibility with Debian `i386`'s 32-bit-`time_t` Qt5 and Boost libraries. Instead, we isolated all direct `RIG->state` reads/writes into a small pure-C translation unit (`Transceiver/hamlib_state_compat.c`) that includes only `<hamlib/rig.h>` with `_FILE_OFFSET_BITS=64` and `_TIME_BITS=64` on `i386` Linux, matching `libhamlib4t64`'s `0x5a54` offset byte-for-byte while keeping Qt5/Boost C++ code untouched.
 
-What began as a targeted `i386` fix naturally led to decoupling the engine from the heavy Qt5 GUI so low-power hardware (like an Atom N270) can run `forkedjtd` headless with zero X11/VNC overhead.
+What began as a targeted `i386` fix naturally led to decoupling the engine from the heavy Qt5 GUI so low-power hardware (like an Atom N270) can run `forkedjtxd` headless with zero X11/VNC overhead.
 
 ## Decoupling Roadmap
 
 See [`DECOUPLING_PLAN.md`](DECOUPLING_PLAN.md) for the full 4-phase plan:
-- **Phase 1 (done):** Headless `Engine/EngineConfig` + `Engine/RigController` + standalone `forkedjt-rig-probe` (`QtCore` / `QtMultimedia` / `QtNetwork` / `QtSerialPort` — zero `QtWidgets`).
-- **Phase 2 (done):** Headless `Engine/ForkedJTEngine` + `Engine/ToneGenerator` + pure-C `fil4_` (`Engine/fil4_compat.c`) + live FT8/FT4 CLI receiver `forkedjt-rx` (plain text and `--json` NDJSON events, verified live off-the-air on a QRP Labs QDX with `env -u DISPLAY`).
-- **Phase 3:** Headless daemon `forkedjtd` exposing JSON-RPC + binary FFT waterfall frames over WebSocket.
-- **Phase 4:** Thin frontends (Web UI, TUI, FLTK).
+- **Phase 1 (done):** Headless `Engine/EngineConfig` + `Engine/RigController` + standalone `forkedjtx-rig-probe` (`QtCore` / `QtMultimedia` / `QtNetwork` / `QtSerialPort` — zero `QtWidgets`).
+- **Phase 2 (done):** Headless `Engine/ForkedJTXEngine` + `Engine/ToneGenerator` + pure-C `fil4_` (`Engine/fil4_compat.c`) + live FT8/FT4 CLI receiver `forkedjtx-rx` (plain text and `--json` NDJSON events, verified live off-the-air on a QRP Labs QDX with `env -u DISPLAY`).
+- **Phase 3 (done):** Headless WebSocket daemon `forkedjtxd` (`Engine/DaemonServer.{hpp,cpp}`, `Engine/forkedjtxd.cpp`) exposing JSON-RPC 2.0 control/events and binary `"FJXS"` FFTW3f waterfall frames (512 bins, 0–3000 Hz, ~1.8 KB/s) plus zero-dependency client probe `tools/forkedjtx_ws_probe.py`.
+- **Phase 4 (next):** Thin frontends (Web UI Canvas waterfall + decode table, TUI, FLTK).
 
-## Building the Headless Engine & CLI Tools
+## Building the Headless Engine, CLI Tools & Daemon
 
 ```bash
 mkdir -p build-engine && cd build-engine
@@ -33,13 +33,23 @@ cmake ../Engine -DCMAKE_BUILD_TYPE=Release
 make -j1
 
 # Phase 1: list ALSA devices & test CAT PTT (zero QtWidgets / X11)
-env -u DISPLAY ./forkedjt-rig-probe --list-audio
-env -u DISPLAY ./forkedjt-rig-probe --ptt-test 3
+env -u DISPLAY ./forkedjtx-rig-probe --list-audio
+env -u DISPLAY ./forkedjtx-rig-probe --ptt-test 3
 
 # Phase 2: live headless FT8/FT4 receiver & decoder (requires jt9 binary)
-env -u DISPLAY ./forkedjt-rx --mode FT8 --freq 14074000 --duration 45
-env -u DISPLAY ./forkedjt-rx --mode FT8 --json
+env -u DISPLAY ./forkedjtx-rx --mode FT8 --freq 14074000 --duration 45
+env -u DISPLAY ./forkedjtx-rx --mode FT8 --json
+
+# Phase 3: headless WebSocket daemon (JSON-RPC 2.0 + binary FJXS waterfall)
+env -u DISPLAY ./forkedjtxd --bind 0.0.0.0 --port 7373
+python3 ../tools/forkedjtx_ws_probe.py --host 127.0.0.1 --port 7373
 ```
+
+## WebSocket Wire Protocol (`forkedjtxd`)
+
+- **JSON-RPC 2.0 requests (text frames):** `ping`, `get_state`, `get_config`, `set_config`, `get_decodes`, `engine.start`, `engine.stop`, `engine.set_mode`, `engine.set_depth`, `engine.set_rx_tx_freq`, `rig.set_freq`, `rig.set_ptt`, `tx.tune`, `tx.halt`, `spectrum.subscribe`.
+- **JSON-RPC 2.0 push notifications (text frames):** `event.rig_state`, `event.rx_level`, `event.decode`, `event.decode_finished`, `event.tx_state`, `event.status`, `event.error`.
+- **Binary waterfall frames:** 16-byte little-endian header (`"FJXS"`, `uint16 version=1`, `uint16 bin_count=512`, `float32 df_hz=5.859375`, `int16 min_db_x10=0`, `int16 max_db_x10=1000`) followed by `uint8[bin_count]` quantized dB bins.
 
 ## License & Attribution
 

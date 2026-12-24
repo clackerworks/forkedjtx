@@ -14,7 +14,7 @@
 
 class QSettings;
 
-namespace forkedjt {
+namespace forkedjtx {
 
 // Pure headless configuration store (QtCore + QtMultimedia only; zero QtWidgets/QtGui).
 // Compatible with existing ~/.config/WSJT-X.ini [Configuration] keys.
@@ -120,6 +120,6 @@ private:
   CalibrationParams calibration_;
 };
 
-} // namespace forkedjt
+} // namespace forkedjtx
 
 #endif // ENGINE_CONFIG_HPP_

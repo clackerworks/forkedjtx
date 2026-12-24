@@ -13,7 +13,7 @@
 
 class QThread;
 
-namespace forkedjt {
+namespace forkedjtx {
 
 // Headless rig lifecycle & CAT/PTT controller extracted from Configuration::impl.
 // Owns the worker QThread and Transceiver instance with zero GUI dependencies.
@@ -72,6 +72,6 @@ private:
   unsigned command_number_ {0};
 };
 
-} // namespace forkedjt
+} // namespace forkedjtx
 
 #endif // RIG_CONTROLLER_HPP_

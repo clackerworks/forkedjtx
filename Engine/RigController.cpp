@@ -3,7 +3,7 @@
 #include <exception>
 #include <QThread>
 
-namespace forkedjt {
+namespace forkedjtx {
 
 RigController::RigController(EngineConfig const * config, QObject * parent)
   : QObject(parent)
@@ -162,4 +162,4 @@ void RigController::handle_transceiver_failure(QString const& reason)
   Q_EMIT rig_failure(reason);
 }
 
-} // namespace forkedjt
+} // namespace forkedjtx

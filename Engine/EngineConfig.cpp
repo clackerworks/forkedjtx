@@ -5,7 +5,7 @@
 #include <QStringList>
 #include "SettingsGroup.hpp"
 
-namespace forkedjt {
+namespace forkedjtx {
 
 namespace {
 
@@ -354,4 +354,4 @@ bool EngineConfig::apply_json(QJsonObject const& patch, QString * error)
   return true;
 }
 
-} // namespace forkedjt
+} // namespace forkedjtx
