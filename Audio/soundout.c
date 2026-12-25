@@ -59,17 +59,21 @@ static void * playback_thread(void * arg)
   int16_t mono[PERIOD_FRAMES];
   int16_t out[PERIOD_FRAMES * 2];
 
+  bool eof = false;
   while (atomic_load(&s->running)) {
+    size_t to_write = PERIOD_FRAMES;
     if (atomic_load(&s->suspended) || !s->pull_samples) {
       memset(out, 0, sizeof(int16_t) * PERIOD_FRAMES * channels);
     } else {
       size_t got = s->pull_samples(s->pull_ctx, mono, PERIOD_FRAMES);
-      if (got < PERIOD_FRAMES) {
-        memset(mono + got, 0, (PERIOD_FRAMES - got) * sizeof(int16_t));
+      if (got == 0) {
+        eof = true;
+        break;
       }
+      to_write = (got < PERIOD_FRAMES) ? got : PERIOD_FRAMES;
       int vm = atomic_load(&s->volume_milli);
       double vol = (double)vm / 1000.0;
-      for (size_t i = 0; i < PERIOD_FRAMES; ++i) {
+      for (size_t i = 0; i < to_write; ++i) {
         int16_t v = (vm < 1000) ? (int16_t)lrint((double)mono[i] * vol) : mono[i];
         if (channels == 1u) {
           out[i] = v;
@@ -84,8 +88,8 @@ static void * playback_thread(void * arg)
     }
 
     snd_pcm_uframes_t offset = 0;
-    while (offset < PERIOD_FRAMES && atomic_load(&s->running)) {
-      snd_pcm_sframes_t n = snd_pcm_writei(pcm, out + offset * channels, PERIOD_FRAMES - offset);
+    while (offset < to_write && atomic_load(&s->running)) {
+      snd_pcm_sframes_t n = snd_pcm_writei(pcm, out + offset * channels, to_write - offset);
       if (n == -EPIPE) {
         snd_pcm_prepare(pcm);
         continue;
@@ -110,10 +114,19 @@ static void * playback_thread(void * arg)
       }
       offset += (snd_pcm_uframes_t)n;
     }
+    if (to_write < PERIOD_FRAMES) {
+      eof = true;
+      break;
+    }
   }
 
-  snd_pcm_drop(pcm);
+  if (eof && atomic_load(&s->running)) {
+    snd_pcm_drain(pcm);
+  } else {
+    snd_pcm_drop(pcm);
+  }
   snd_pcm_close(pcm);
+  atomic_store(&s->running, false);
   return NULL;
 }
 
@@ -164,6 +177,11 @@ void sound_out_stop(sound_out_t * s)
     pthread_join(s->thread, NULL);
     s->thread_started = false;
   }
+}
+
+bool sound_out_is_running(sound_out_t const * s)
+{
+  return atomic_load(&s->running);
 }
 
 void sound_out_set_attenuation(sound_out_t * s, double db)

@@ -1014,15 +1014,13 @@ static size_t ft8_pcm_pull(void * ctx, int16_t * out, size_t frames)
   forkedjtx_engine_t * e = (forkedjtx_engine_t *)ctx;
   size_t pos = atomic_load(&e->tx_pcm_pos);
   if (!e->tx_pcm || pos >= FT8_NWAVE) {
-    memset(out, 0, frames * sizeof(int16_t));
-    return frames;
+    return 0; /* signal natural EOF so sound_out drains ALSA buffer cleanly */
   }
   size_t avail = FT8_NWAVE - pos;
   size_t take = (frames < avail) ? frames : avail;
   memcpy(out, e->tx_pcm + pos, take * sizeof(int16_t));
-  if (take < frames) memset(out + take, 0, (frames - take) * sizeof(int16_t));
   atomic_store(&e->tx_pcm_pos, pos + take);
-  return frames;
+  return take;
 }
 
 static void * tx_scheduler_main(void * arg)
@@ -1033,8 +1031,7 @@ static void * tx_scheduler_main(void * arg)
   while (!atomic_load(&e->tx_sched_stop)) {
     /* 1. Monitor active FT8 TX frame completion */
     if (atomic_load(&e->tx_pcm_active)) {
-      if (atomic_load(&e->tx_pcm_pos) >= FT8_NWAVE) {
-        usleep(120000); /* allow ALSA buffer tail to flush */
+      if (!sound_out_is_running(&e->sound_out)) {
         if (atomic_exchange(&e->tx_pcm_active, false)) {
           sound_out_stop(&e->sound_out);
           if (e->use_rig) rig_ctrl_set_ptt(&e->rig, false);

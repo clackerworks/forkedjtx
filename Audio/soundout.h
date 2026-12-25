@@ -35,6 +35,7 @@ void sound_out_start(sound_out_t * s, soundout_pull_cb pull_samples, void * pull
 void sound_out_suspend(sound_out_t * s);
 void sound_out_resume(sound_out_t * s);
 void sound_out_stop(sound_out_t * s);
+bool sound_out_is_running(sound_out_t const * s);
 void sound_out_set_attenuation(sound_out_t * s, double db);
 void sound_out_reset_attenuation(sound_out_t * s);
 
