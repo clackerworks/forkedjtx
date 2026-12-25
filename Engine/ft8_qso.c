@@ -38,7 +38,68 @@ static void strip_brackets(char const * in, char * out, size_t out_sz)
   out[n] = '\0';
 }
 
-/* Extract base callsign (longest slash-separated token with a digit) for compound call matching. */
+/* Match WSJT-X plain standard callsign (no /P or /R):
+ * ([A-Z]{0,2} | [A-Z][0-9] | [0-9][A-Z]) [0-9] [A-Z]{0,3}, length 3..6, >=1 letter. */
+static bool is_plain_std_call(char const * s)
+{
+  if (!s) return false;
+  size_t n = strlen(s);
+  if (n < 3 || n > 6) return false;
+  bool has_letter = false;
+  for (size_t i = 0; i < n; ++i) {
+    unsigned char ch = (unsigned char)s[i];
+    if (ch >= 'A' && ch <= 'Z') has_letter = true;
+    else if (!(ch >= '0' && ch <= '9')) return false;
+  }
+  if (!has_letter) return false;
+
+  /* Try prefix lengths p = 0, 1, 2 followed by a digit and 0..3 trailing letters */
+  for (size_t p = 0; p <= 2 && p < n; ++p) {
+    if (!isdigit((unsigned char)s[p])) continue;
+    bool pref_ok = false;
+    if (p == 0) {
+      pref_ok = true;
+    } else if (p == 1) {
+      pref_ok = (s[0] >= 'A' && s[0] <= 'Z');
+    } else {
+      bool a0 = (s[0] >= 'A' && s[0] <= 'Z'), d0 = isdigit((unsigned char)s[0]);
+      bool a1 = (s[1] >= 'A' && s[1] <= 'Z'), d1 = isdigit((unsigned char)s[1]);
+      pref_ok = (a0 && a1) || (a0 && d1) || (d0 && a1);
+    }
+    if (!pref_ok) continue;
+    size_t rem = n - p - 1;
+    if (rem > 3) continue;
+    bool suf_ok = true;
+    for (size_t k = p + 1; k < n; ++k) {
+      if (!(s[k] >= 'A' && s[k] <= 'Z')) { suf_ok = false; break; }
+    }
+    if (suf_ok) return true;
+  }
+  return false;
+}
+
+/* Match WSJT-X MainWindow::stdCall(): plain standard call with optional /R or /P. */
+static bool is_std_call(char const * c)
+{
+  if (!c || !*c) return false;
+  char clean[32];
+  strip_brackets(c, clean, sizeof(clean));
+  size_t n = strlen(clean);
+  if (n > 2 && clean[n - 2] == '/' && (clean[n - 1] == 'P' || clean[n - 1] == 'R')) {
+    clean[n - 2] = '\0';
+  }
+  return is_plain_std_call(clean);
+}
+
+static bool has_digit(char const * s)
+{
+  for (; s && *s; ++s) {
+    if (isdigit((unsigned char)*s)) return true;
+  }
+  return false;
+}
+
+/* Extract base callsign for compound calls (e.g. VE4FEB/W5 -> VE4FEB, W5/K1ABC -> K1ABC). */
 static void base_call(char const * call, char * out, size_t out_sz)
 {
   char clean[32];
@@ -48,13 +109,22 @@ static void base_call(char const * call, char * out, size_t out_sz)
     snprintf(out, out_sz, "%s", clean);
     return;
   }
-  char left[32], right[32];
-  size_t llen = (size_t)(slash - clean);
-  if (llen >= sizeof(left)) llen = sizeof(left) - 1;
-  memcpy(left, clean, llen);
-  left[llen] = '\0';
-  snprintf(right, sizeof(right), "%s", slash + 1);
-  snprintf(out, out_sz, "%s", (strlen(left) >= strlen(right)) ? left : right);
+  char best[32] = "";
+  int best_score = -1;
+  char tmp[32];
+  snprintf(tmp, sizeof(tmp), "%s", clean);
+  char * sp = NULL;
+  for (char * tok = strtok_r(tmp, "/", &sp); tok; tok = strtok_r(NULL, "/", &sp)) {
+    int score = 0;
+    if (is_plain_std_call(tok)) score += 100;
+    else if (has_digit(tok)) score += 20;
+    score += (int)strlen(tok);
+    if (score > best_score) {
+      best_score = score;
+      snprintf(best, sizeof(best), "%s", tok);
+    }
+  }
+  snprintf(out, out_sz, "%s", best[0] ? best : clean);
 }
 
 static bool calls_match(char const * a, char const * b)
@@ -62,17 +132,12 @@ static bool calls_match(char const * a, char const * b)
   char ca[32], cb[32];
   strip_brackets(a, ca, sizeof(ca));
   strip_brackets(b, cb, sizeof(cb));
-  if (!ca[0] || !cb[0]) return false;
+  if (!ca[0] || !cb[0] || strcmp(ca, "...") == 0 || strcmp(cb, "...") == 0) return false;
   if (strcmp(ca, cb) == 0) return true;
   char ba[32], bb[32];
   base_call(ca, ba, sizeof(ba));
   base_call(cb, bb, sizeof(bb));
   return ba[0] && strcmp(ba, bb) == 0;
-}
-
-static bool is_compound_call(char const * c)
-{
-  return c && strchr(c, '/') != NULL;
 }
 
 static bool is_grid4(char const * s)
@@ -149,31 +214,51 @@ void ft8_qso_gen_msgs(ft8_qso_t * q)
   char const * mc = q->my_call[0] ? q->my_call : "N0CALL";
   char const * dx = q->dx_call[0] ? q->dx_call : "DX";
   char const * rpt = q->rpt_sent[0] ? q->rpt_sent : "-10";
-  bool my_comp = is_compound_call(mc);
-  bool dx_comp = is_compound_call(dx);
+  bool my_std = is_std_call(mc);
+  bool dx_std = is_std_call(dx);
+  bool my_plain = is_plain_std_call(mc);
+  bool dx_plain = is_plain_std_call(dx);
 
-  /* Tx6 (CQ) */
-  if (my_comp) {
-    if (q->cq_modifier[0]) snprintf(q->tx_msgs[5], sizeof(q->tx_msgs[5]), "CQ %s %s", q->cq_modifier, mc);
-    else                   snprintf(q->tx_msgs[5], sizeof(q->tx_msgs[5]), "CQ %s", mc);
+  /* Tx6 (CQ): Type 4 nonstandard calls cannot carry a grid or CQ modifier in FT8. */
+  if (!my_std) {
+    snprintf(q->tx_msgs[5], sizeof(q->tx_msgs[5]), "CQ %s", mc);
   } else {
     if (q->cq_modifier[0] && grid4[0]) snprintf(q->tx_msgs[5], sizeof(q->tx_msgs[5]), "CQ %s %s %s", q->cq_modifier, mc, grid4);
+    else if (q->cq_modifier[0])        snprintf(q->tx_msgs[5], sizeof(q->tx_msgs[5]), "CQ %s %s", q->cq_modifier, mc);
     else if (grid4[0])                 snprintf(q->tx_msgs[5], sizeof(q->tx_msgs[5]), "CQ %s %s", mc, grid4);
     else                               snprintf(q->tx_msgs[5], sizeof(q->tx_msgs[5]), "CQ %s", mc);
   }
 
-  /* Tx1..Tx5 */
-  if (my_comp) {
-    /* Type 4 compound callsign rules matching WSJT-X packjt77 */
+  /* Tx1..Tx5 matching WSJT-X 77-bit FT8 Type 1 / Type 4 rules */
+  if (!my_std) {
+    /* Nonstandard my_call (e.g. VE4FEB/W5, W100AW):
+     * Tx1/Tx4/Tx5 use Type 4 (<dx> my_call [RR73|73]) so full my_call is sent.
+     * Tx2/Tx3 use Type 1 (plain_dx <my_call> [R]snr); if dx has /P,/R, or is compound,
+     * use dx's plain base call for Tx2/Tx3 so packjt77 doesn't drop the signal report. */
+    char dx_rpt[32];
+    if (dx_plain) {
+      snprintf(dx_rpt, sizeof(dx_rpt), "%s", dx);
+    } else {
+      base_call(dx, dx_rpt, sizeof(dx_rpt));
+    }
     snprintf(q->tx_msgs[0], sizeof(q->tx_msgs[0]), "<%s> %s", dx, mc);
-    snprintf(q->tx_msgs[1], sizeof(q->tx_msgs[1]), "%s <%s> %s", dx, mc, rpt);
-    snprintf(q->tx_msgs[2], sizeof(q->tx_msgs[2]), "%s <%s> R%s", dx, mc, rpt);
+    snprintf(q->tx_msgs[1], sizeof(q->tx_msgs[1]), "%s <%s> %s", dx_rpt, mc, rpt);
+    snprintf(q->tx_msgs[2], sizeof(q->tx_msgs[2]), "%s <%s> R%s", dx_rpt, mc, rpt);
     snprintf(q->tx_msgs[3], sizeof(q->tx_msgs[3]), "<%s> %s RR73", dx, mc);
     snprintf(q->tx_msgs[4], sizeof(q->tx_msgs[4]), "<%s> %s 73", dx, mc);
-  } else if (dx_comp) {
-    snprintf(q->tx_msgs[0], sizeof(q->tx_msgs[0]), "%s <%s>", dx, mc);
-    snprintf(q->tx_msgs[1], sizeof(q->tx_msgs[1]), "<%s> %s %s", dx, mc, rpt);
-    snprintf(q->tx_msgs[2], sizeof(q->tx_msgs[2]), "<%s> %s R%s", dx, mc, rpt);
+  } else if (!dx_std) {
+    /* Standard my_call calling nonstandard dx_call:
+     * Tx1/Tx2/Tx3 use Type 1 (<dx> plain_my [grid|snr|Rsnr]); Tx4/Tx5 use Type 4 (dx <my> RR73|73). */
+    char mc_rpt[32];
+    if (my_plain) {
+      snprintf(mc_rpt, sizeof(mc_rpt), "%s", mc);
+    } else {
+      base_call(mc, mc_rpt, sizeof(mc_rpt));
+    }
+    if (grid4[0]) snprintf(q->tx_msgs[0], sizeof(q->tx_msgs[0]), "<%s> %s %s", dx, mc_rpt, grid4);
+    else          snprintf(q->tx_msgs[0], sizeof(q->tx_msgs[0]), "<%s> %s", dx, mc_rpt);
+    snprintf(q->tx_msgs[1], sizeof(q->tx_msgs[1]), "<%s> %s %s", dx, mc_rpt, rpt);
+    snprintf(q->tx_msgs[2], sizeof(q->tx_msgs[2]), "<%s> %s R%s", dx, mc_rpt, rpt);
     snprintf(q->tx_msgs[3], sizeof(q->tx_msgs[3]), "%s <%s> RR73", dx, mc);
     snprintf(q->tx_msgs[4], sizeof(q->tx_msgs[4]), "%s <%s> 73", dx, mc);
   } else {
@@ -295,8 +380,9 @@ bool ft8_qso_on_decode(ft8_qso_t * q, char const * decoded_msg, int snr,
   bool to_us = calls_match(to_call, q->my_call);
   bool from_dx = q->dx_call[0] && calls_match(from_call, q->dx_call);
 
-  /* Case A: We called a station (QSO_CALLING), and they answered SOMEONE ELSE */
-  if (q->state == QSO_CALLING && from_dx && !to_us) {
+  /* Case A: We called a station (QSO_CALLING), and they answered a DIFFERENT known station.
+   * Do NOT abort on unresolved hash "<...>" because it may be our own nonstandard callsign. */
+  if (q->state == QSO_CALLING && from_dx && !to_us && strcmp(to_call, "...") != 0) {
     q->tx_enabled = false;
     q->state = QSO_IDLE;
     return true;
@@ -309,9 +395,16 @@ bool ft8_qso_on_decode(ft8_qso_t * q, char const * decoded_msg, int snr,
     return false;
   }
 
-  /* Update DX info & report sent */
+  /* Calling CQ: if the answering station's hash is unresolved ("<...>"), wait until we know their call. */
+  if (q->state == QSO_CALLING_CQ && (!from_call[0] || strcmp(from_call, "...") == 0)) {
+    return false;
+  }
+
+  /* Update DX info & report sent (preserve full compound dx_call if already known and reply used base call) */
   if (strcmp(from_call, "...") != 0 && from_call[0]) {
-    snprintf(q->dx_call, sizeof(q->dx_call), "%s", from_call);
+    if (!q->dx_call[0] || !calls_match(q->dx_call, from_call) || strlen(from_call) > strlen(q->dx_call)) {
+      snprintf(q->dx_call, sizeof(q->dx_call), "%s", from_call);
+    }
   }
   if (is_grid4(extra)) {
     snprintf(q->dx_grid, sizeof(q->dx_grid), "%s", extra);

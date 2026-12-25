@@ -450,7 +450,22 @@ static void populate_params(forkedjtx_engine_t * e, dec_params_t * p, int ihsym,
   p->nutc = nutc;
   p->ndiskdat = false;
   p->ntrperiod = (int)lrint(trp);
-  p->nQSOProgress = 0;
+  char his_call[32] = "", his_grid[16] = "";
+  int qso_prog = 0;
+  pthread_mutex_lock(&e->qso_mu);
+  snprintf(his_call, sizeof(his_call), "%s", e->qso.dx_call);
+  snprintf(his_grid, sizeof(his_grid), "%s", e->qso.dx_grid);
+  switch (e->qso.state) {
+  case QSO_CALLING: qso_prog = 1; break;
+  case QSO_REPORT:  qso_prog = 2; break;
+  case QSO_RREPORT: qso_prog = 3; break;
+  case QSO_RR73:    qso_prog = 4; break;
+  case QSO_SENT73:  qso_prog = 5; break;
+  default:          qso_prog = 0; break;
+  }
+  pthread_mutex_unlock(&e->qso_mu);
+
+  p->nQSOProgress = qso_prog;
   p->nfqso = atomic_load(&e->rx_freq_hz);
   p->nftx = atomic_load(&e->tx_freq_hz);
   p->newdat = true;
@@ -465,7 +480,7 @@ static void populate_params(forkedjtx_engine_t * e, dec_params_t * p, int ihsym,
   p->nagain = false;
   p->ndepth = atomic_load(&e->decode_depth);
   p->lft8apon = true;
-  p->lapcqonly = true;
+  p->lapcqonly = false;
   p->ljt65apon = false;
   p->napwid = 50;
   p->nmode = (strcmp(mode, "FT4") == 0) ? 5 : 8;
@@ -483,8 +498,8 @@ static void populate_params(forkedjtx_engine_t * e, dec_params_t * p, int ihsym,
   copy_padded(p->datetime, sizeof(p->datetime), dt_str);
   copy_padded(p->mycall, sizeof(p->mycall), e->config ? e->config->my_callsign : "");
   copy_padded(p->mygrid, sizeof(p->mygrid), e->config ? e->config->my_grid : "");
-  copy_padded(p->hiscall, sizeof(p->hiscall), "");
-  copy_padded(p->hisgrid, sizeof(p->hisgrid), "");
+  copy_padded(p->hiscall, sizeof(p->hiscall), his_call);
+  copy_padded(p->hisgrid, sizeof(p->hisgrid), his_grid);
 }
 
 static void dispatch_decode_locked(forkedjtx_engine_t * e, dec_params_t const * p,

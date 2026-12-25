@@ -710,9 +710,18 @@
 
   function baseCall(c) {
     const clean = (c || "").replace(/[<>]/g, "").trim().toUpperCase();
-    const parts = clean.split("/");
+    if (!clean || clean === "...") return "";
+    const parts = clean.split("/").filter(Boolean);
     if (parts.length <= 1) return clean;
-    return parts.reduce((a, b) => (b.length > a.length ? b : a), "");
+    const stdRe = /^([A-Z]{0,2}|[A-Z][0-9]|[0-9][A-Z])[0-9][A-Z]{0,3}$/;
+    let best = parts[0], bestScore = -1;
+    for (const p of parts) {
+      let score = p.length;
+      if (stdRe.test(p)) score += 100;
+      else if (/[0-9]/.test(p)) score += 20;
+      if (score > bestScore) { bestScore = score; best = p; }
+    }
+    return best;
   }
 
   function isDirectedToMe(msg) {
