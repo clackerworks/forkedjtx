@@ -132,6 +132,37 @@ static void emit_error(forkedjtx_engine_t * e, char const * err)
   if (cbs.on_error) cbs.on_error(cbs.ctx, err);
 }
 
+static void emit_qso_state(forkedjtx_engine_t * e, ft8_qso_t const * snap)
+{
+  pthread_mutex_lock(&e->cb_mu);
+  engine_callbacks_t cbs = e->cbs;
+  pthread_mutex_unlock(&e->cb_mu);
+  if (cbs.on_qso_state) cbs.on_qso_state(cbs.ctx, snap);
+}
+
+static void emit_qso_logged(forkedjtx_engine_t * e, ft8_qso_log_t const * entry)
+{
+  mkdir_p(e->data_dir);
+  ft8_adif_append(e->data_dir, entry);
+  char msg[192];
+  snprintf(msg, sizeof(msg), "Logged FT8 QSO: %s (%s) sent=%s rcvd=%s",
+           entry->dx_call, entry->dx_grid[0] ? entry->dx_grid : "-",
+           entry->rpt_sent, entry->rpt_rcvd);
+  emit_status(e, msg);
+  pthread_mutex_lock(&e->cb_mu);
+  engine_callbacks_t cbs = e->cbs;
+  pthread_mutex_unlock(&e->cb_mu);
+  if (cbs.on_qso_logged) cbs.on_qso_logged(cbs.ctx, entry);
+}
+
+static void emit_tx_state(forkedjtx_engine_t * e, bool tx)
+{
+  pthread_mutex_lock(&e->cb_mu);
+  engine_callbacks_t cbs = e->cbs;
+  pthread_mutex_unlock(&e->cb_mu);
+  if (cbs.on_tx_state) cbs.on_tx_state(cbs.ctx, tx);
+}
+
 /* --- Child subprocess helper (fork/execvp/pipe + reader thread) --- */
 static void drain_buf_lines(char * buf, size_t * len, child_line_cb cb, void * ctx)
 {
@@ -617,6 +648,19 @@ static void on_jt9_stdout(void * ctx, char const * line)
   engine_callbacks_t cbs = e->cbs;
   pthread_mutex_unlock(&e->cb_mu);
   if (cbs.on_decode) cbs.on_decode(cbs.ctx, &msg);
+
+  if (strcmp(msg.mode, "FT8") == 0) {
+    bool should_log = false;
+    ft8_qso_log_t log_entry;
+    ft8_qso_t snap;
+    pthread_mutex_lock(&e->qso_mu);
+    bool changed = ft8_qso_on_decode(&e->qso, msg.message, msg.snr, msg.dial_freq_hz,
+                                     &should_log, &log_entry);
+    snap = e->qso;
+    pthread_mutex_unlock(&e->qso_mu);
+    if (should_log) emit_qso_logged(e, &log_entry);
+    if (changed) emit_qso_state(e, &snap);
+  }
 }
 
 static void on_jt9_stderr(void * ctx, char const * line)
@@ -948,6 +992,154 @@ static void on_rig_failure(void * ctx, char const * reason)
   emit_error((forkedjtx_engine_t *)ctx, msg);
 }
 
+
+/* --- Timed 15 s FT8 TX Scheduler --- */
+static size_t ft8_pcm_pull(void * ctx, int16_t * out, size_t frames)
+{
+  forkedjtx_engine_t * e = (forkedjtx_engine_t *)ctx;
+  size_t pos = atomic_load(&e->tx_pcm_pos);
+  if (!e->tx_pcm || pos >= FT8_NWAVE) {
+    memset(out, 0, frames * sizeof(int16_t));
+    return frames;
+  }
+  size_t avail = FT8_NWAVE - pos;
+  size_t take = (frames < avail) ? frames : avail;
+  memcpy(out, e->tx_pcm + pos, take * sizeof(int16_t));
+  if (take < frames) memset(out + take, 0, (frames - take) * sizeof(int16_t));
+  atomic_store(&e->tx_pcm_pos, pos + take);
+  return frames;
+}
+
+static void * tx_scheduler_main(void * arg)
+{
+  forkedjtx_engine_t * e = (forkedjtx_engine_t *)arg;
+  int64_t last_tx_slot = -1;
+
+  while (!atomic_load(&e->tx_sched_stop)) {
+    /* 1. Monitor active FT8 TX frame completion */
+    if (atomic_load(&e->tx_pcm_active)) {
+      if (atomic_load(&e->tx_pcm_pos) >= FT8_NWAVE) {
+        usleep(120000); /* allow ALSA buffer tail to flush */
+        if (atomic_exchange(&e->tx_pcm_active, false)) {
+          sound_out_stop(&e->sound_out);
+          if (e->use_rig) rig_ctrl_set_ptt(&e->rig, false);
+          sound_in_resume(&e->sound_in);
+          atomic_store(&e->transmitting, false);
+          emit_tx_state(e, false);
+
+          pthread_mutex_lock(&e->state_mu);
+          freq_hz_t dial = e->dial_freq_hz;
+          pthread_mutex_unlock(&e->state_mu);
+
+          bool should_log = false, wd = false;
+          ft8_qso_log_t log_entry;
+          ft8_qso_t snap;
+          pthread_mutex_lock(&e->qso_mu);
+          bool changed = ft8_qso_on_tx_done(&e->qso, dial, &should_log, &log_entry, &wd);
+          snap = e->qso;
+          pthread_mutex_unlock(&e->qso_mu);
+
+          if (should_log) emit_qso_logged(e, &log_entry);
+          if (wd) emit_status(e, "TX watchdog reached max cycles: TX halted");
+          if (changed) emit_qso_state(e, &snap);
+        }
+      }
+      usleep(40000);
+      continue;
+    }
+
+    /* 2. Trigger next armed FT8 slot on UTC 15 s boundary */
+    if (atomic_load(&e->running) && !atomic_load(&e->transmitting)) {
+      pthread_mutex_lock(&e->state_mu);
+      bool is_ft8 = (strcmp(e->mode_name, "FT8") == 0);
+      pthread_mutex_unlock(&e->state_mu);
+
+      if (is_ft8) {
+        int64_t now_ms = now_utc_ms();
+        int64_t slot = now_ms / 15000LL;
+        int ms_in_slot = (int)(now_ms % 15000LL);
+        bool is_even = ((slot % 2LL) == 0LL);
+
+        if (slot != last_tx_slot && ms_in_slot <= 1200) {
+          char msg[96] = "";
+          bool armed = false;
+          pthread_mutex_lock(&e->qso_mu);
+          if (e->qso.tx_enabled && e->qso.tx_even == is_even && e->qso.active_msg[0]) {
+            armed = true;
+            snprintf(msg, sizeof(msg), "%s", e->qso.active_msg);
+          }
+          pthread_mutex_unlock(&e->qso_mu);
+
+          if (armed) {
+            last_tx_slot = slot;
+            char enc_bin[320];
+            if (!find_binary(e->ft8encode_path, "ft8encode", enc_bin, sizeof(enc_bin))) {
+              emit_error(e, "Could not locate ft8encode binary; disabling TX");
+              pthread_mutex_lock(&e->qso_mu);
+              e->qso.tx_enabled = false;
+              ft8_qso_t snap = e->qso;
+              pthread_mutex_unlock(&e->qso_mu);
+              emit_qso_state(e, &snap);
+              usleep(40000);
+              continue;
+            }
+
+            int tones[FT8_NSYM];
+            char msgsent[64] = "", err[256] = "";
+            if (!ft8_encode_tones(enc_bin, msg, tones, msgsent, sizeof(msgsent), err, sizeof(err))) {
+              emit_error(e, err);
+              pthread_mutex_lock(&e->qso_mu);
+              e->qso.tx_enabled = false;
+              ft8_qso_t snap = e->qso;
+              pthread_mutex_unlock(&e->qso_mu);
+              emit_qso_state(e, &snap);
+              usleep(40000);
+              continue;
+            }
+
+            if (!e->tx_pcm) {
+              e->tx_pcm = (int16_t *)malloc(FT8_NWAVE * sizeof(int16_t));
+            }
+            int tx_hz = atomic_load(&e->tx_freq_hz);
+            if (!e->tx_pcm || !ft8_gen_gfsk(tones, (double)tx_hz, 0.90, e->tx_pcm)) {
+              emit_error(e, "Failed to generate FT8 GFSK waveform");
+              usleep(40000);
+              continue;
+            }
+
+            sound_in_suspend(&e->sound_in);
+            if (e->use_rig) rig_ctrl_set_ptt(&e->rig, true);
+            int delay_ms = (e->config && e->config->tx_delay > 0.0)
+                ? (int)lrint(e->config->tx_delay * 1000.0) : 200;
+            if (delay_ms > 1000) delay_ms = 1000;
+            if (delay_ms > 0) usleep((useconds_t)delay_ms * 1000u);
+
+            if (atomic_load(&e->tx_sched_stop) || !atomic_load(&e->running)) {
+              if (e->use_rig) rig_ctrl_set_ptt(&e->rig, false);
+              sound_in_resume(&e->sound_in);
+              break;
+            }
+
+            atomic_store(&e->tx_pcm_pos, 0);
+            atomic_store(&e->tx_pcm_active, true);
+            atomic_store(&e->transmitting, true);
+            sound_out_start(&e->sound_out, ft8_pcm_pull, e);
+            emit_tx_state(e, true);
+
+            char sbuf[160];
+            snprintf(sbuf, sizeof(sbuf), "TX FT8 [%s]: %s @ %d Hz",
+                     is_even ? "EVEN" : "ODD", msgsent, tx_hz);
+            emit_status(e, sbuf);
+          }
+        }
+      }
+    }
+
+    usleep(40000);
+  }
+  return NULL;
+}
+
 /* --- Public API --- */
 void engine_init(forkedjtx_engine_t * e, engine_config_t * cfg)
 {
@@ -969,7 +1161,12 @@ void engine_init(forkedjtx_engine_t * e, engine_config_t * cfg)
   pthread_mutex_init(&e->decode_mu, NULL);
   pthread_mutex_init(&e->wspr_mu, NULL);
   pthread_mutex_init(&e->recent_mu, NULL);
+  pthread_mutex_init(&e->qso_mu, NULL);
   pthread_mutex_init(&e->cb_mu, NULL);
+  ft8_qso_init(&e->qso, cfg ? cfg->my_callsign : "", cfg ? cfg->my_grid : "");
+  atomic_init(&e->tx_pcm_pos, 0);
+  atomic_init(&e->tx_pcm_active, false);
+  atomic_init(&e->tx_sched_stop, false);
 
   pid_t mypid = getpid();
   snprintf(e->shm_key, sizeof(e->shm_key), "forkedjtx_%d", (int)mypid);
@@ -1016,8 +1213,11 @@ void engine_destroy(forkedjtx_engine_t * e)
   rig_ctrl_destroy(&e->rig);
   free(e->pending_d2);
   e->pending_d2 = NULL;
+  free(e->tx_pcm);
+  e->tx_pcm = NULL;
   rm_rf_dir(e->temp_dir);
   pthread_mutex_destroy(&e->cb_mu);
+  pthread_mutex_destroy(&e->qso_mu);
   pthread_mutex_destroy(&e->recent_mu);
   pthread_mutex_destroy(&e->wspr_mu);
   pthread_mutex_destroy(&e->decode_mu);
@@ -1182,8 +1382,16 @@ bool engine_start(forkedjtx_engine_t * e)
   e->last_wspr_slot = -1;
   pthread_mutex_unlock(&e->wspr_mu);
 
+  pthread_mutex_lock(&e->qso_mu);
+  ft8_qso_set_station(&e->qso, e->config->my_callsign, e->config->my_grid);
+  pthread_mutex_unlock(&e->qso_mu);
+
   atomic_store(&e->last_ihsym, 0);
   atomic_store(&e->running, true);
+  atomic_store(&e->tx_sched_stop, false);
+  if (pthread_create(&e->tx_sched_thread, NULL, tx_scheduler_main, e) == 0) {
+    e->tx_sched_started = true;
+  }
 
   pthread_mutex_lock(&e->cb_mu);
   engine_callbacks_t cbs = e->cbs;
@@ -1199,7 +1407,12 @@ void engine_stop(forkedjtx_engine_t * e)
   e->has_pending_decode = false;
   pthread_mutex_unlock(&e->decode_mu);
 
-  engine_stop_tune(e);
+  atomic_store(&e->tx_sched_stop, true);
+  engine_halt_tx(e);
+  if (e->tx_sched_started) {
+    pthread_join(e->tx_sched_thread, NULL);
+    e->tx_sched_started = false;
+  }
   sound_in_stop(&e->sound_in);
   if (e->use_rig) rig_ctrl_close(&e->rig);
 
@@ -1303,4 +1516,114 @@ void engine_get_cached_audio(forkedjtx_engine_t * e, audio_dev_list_t * ins, aud
   if (ins)  *ins = e->cached_inputs;
   if (outs) *outs = e->cached_outputs;
   pthread_mutex_unlock(&e->state_mu);
+}
+
+void engine_halt_tx(forkedjtx_engine_t * e)
+{
+  bool was_tx = atomic_exchange(&e->transmitting, false);
+  bool was_pcm = atomic_exchange(&e->tx_pcm_active, false);
+  if (was_tx || was_pcm) {
+    sound_out_stop(&e->sound_out);
+    if (e->use_rig) rig_ctrl_set_ptt(&e->rig, false);
+    sound_in_resume(&e->sound_in);
+    emit_tx_state(e, false);
+  }
+  pthread_mutex_lock(&e->qso_mu);
+  bool was_armed = e->qso.tx_enabled;
+  e->qso.tx_enabled = false;
+  ft8_qso_t snap = e->qso;
+  pthread_mutex_unlock(&e->qso_mu);
+  if (was_armed) emit_qso_state(e, &snap);
+}
+
+void engine_qso_get(forkedjtx_engine_t * e, ft8_qso_t * out)
+{
+  pthread_mutex_lock(&e->qso_mu);
+  *out = e->qso;
+  pthread_mutex_unlock(&e->qso_mu);
+}
+
+void engine_qso_cq(forkedjtx_engine_t * e, bool tx_even, char const * modifier)
+{
+  pthread_mutex_lock(&e->qso_mu);
+  if (e->config) ft8_qso_set_station(&e->qso, e->config->my_callsign, e->config->my_grid);
+  ft8_qso_start_cq(&e->qso, tx_even, modifier);
+  ft8_qso_t snap = e->qso;
+  pthread_mutex_unlock(&e->qso_mu);
+  emit_qso_state(e, &snap);
+}
+
+void engine_qso_call(forkedjtx_engine_t * e, char const * dx_call, char const * dx_grid,
+                     int snr, bool tx_even, int rx_hz)
+{
+  bool hold = false;
+  pthread_mutex_lock(&e->qso_mu);
+  if (e->config) ft8_qso_set_station(&e->qso, e->config->my_callsign, e->config->my_grid);
+  hold = e->qso.hold_tx_freq;
+  ft8_qso_start_call(&e->qso, dx_call, dx_grid, snr, tx_even);
+  ft8_qso_t snap = e->qso;
+  pthread_mutex_unlock(&e->qso_mu);
+
+  if (rx_hz >= 200 && rx_hz <= 3000) {
+    atomic_store(&e->rx_freq_hz, rx_hz);
+    if (!hold) atomic_store(&e->tx_freq_hz, rx_hz);
+  }
+  emit_qso_state(e, &snap);
+}
+
+void engine_qso_set_enable(forkedjtx_engine_t * e, bool enable)
+{
+  if (!enable) {
+    engine_halt_tx(e);
+    return;
+  }
+  pthread_mutex_lock(&e->qso_mu);
+  if (e->config) ft8_qso_set_station(&e->qso, e->config->my_callsign, e->config->my_grid);
+  if (e->qso.state == QSO_IDLE) {
+    ft8_qso_select_tx(&e->qso, e->qso.active_tx_idx ? e->qso.active_tx_idx : 6);
+  }
+  e->qso.tx_cycles = 0;
+  e->qso.tx_enabled = true;
+  ft8_qso_t snap = e->qso;
+  pthread_mutex_unlock(&e->qso_mu);
+  emit_qso_state(e, &snap);
+}
+
+void engine_qso_set_options(forkedjtx_engine_t * e, int auto_seq, int tx_even, int hold_tx)
+{
+  pthread_mutex_lock(&e->qso_mu);
+  if (auto_seq >= 0) e->qso.auto_seq = (auto_seq != 0);
+  if (tx_even >= 0)  e->qso.tx_even = (tx_even != 0);
+  if (hold_tx >= 0)  e->qso.hold_tx_freq = (hold_tx != 0);
+  ft8_qso_t snap = e->qso;
+  pthread_mutex_unlock(&e->qso_mu);
+  emit_qso_state(e, &snap);
+}
+
+void engine_qso_select_tx(forkedjtx_engine_t * e, int tx_idx)
+{
+  pthread_mutex_lock(&e->qso_mu);
+  ft8_qso_select_tx(&e->qso, tx_idx);
+  ft8_qso_t snap = e->qso;
+  pthread_mutex_unlock(&e->qso_mu);
+  emit_qso_state(e, &snap);
+}
+
+void engine_qso_set_msg(forkedjtx_engine_t * e, char const * msg)
+{
+  pthread_mutex_lock(&e->qso_mu);
+  ft8_qso_set_custom_msg(&e->qso, msg);
+  ft8_qso_t snap = e->qso;
+  pthread_mutex_unlock(&e->qso_mu);
+  emit_qso_state(e, &snap);
+}
+
+void engine_qso_clear(forkedjtx_engine_t * e)
+{
+  engine_halt_tx(e);
+  pthread_mutex_lock(&e->qso_mu);
+  ft8_qso_clear(&e->qso);
+  ft8_qso_t snap = e->qso;
+  pthread_mutex_unlock(&e->qso_mu);
+  emit_qso_state(e, &snap);
 }

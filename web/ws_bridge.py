@@ -146,6 +146,29 @@ def parse_decode_fields(fields) -> dict:
     return obj
 
 
+
+def parse_qso_kv(tokens) -> dict:
+    kv = parse_kv(tokens)
+    return {
+        "state": kv.get("state", "IDLE"),
+        "tx_enabled": kv.get("tx_enabled") == "1",
+        "auto_seq": kv.get("auto_seq") == "1",
+        "tx_even": kv.get("tx_even") == "1",
+        "hold_tx": kv.get("hold_tx") == "1",
+        "active_tx": int(kv.get("active_tx", "6")),
+        "tx_cycles": int(kv.get("tx_cycles", "0")),
+        "logged": int(kv.get("logged", "0")),
+        "dx_call": kv.get("dx_call", ""),
+        "dx_grid": kv.get("dx_grid", ""),
+        "rpt_sent": kv.get("rpt_sent", "-10"),
+        "rpt_rcvd": kv.get("rpt_rcvd", ""),
+        "active_msg": kv.get("active_msg", ""),
+        "tx_msgs": [
+            kv.get("tx1", ""), kv.get("tx2", ""), kv.get("tx3", ""),
+            kv.get("tx4", ""), kv.get("tx5", ""), kv.get("tx6", ""),
+        ],
+    }
+
 class BridgeServer:
     def __init__(self, socket_path: str, web_dir: str):
         self.socket_path = socket_path
@@ -333,6 +356,39 @@ class BridgeServer:
                         elif m == "spectrum.subscribe":
                             en = bool(p.get("enable", True))
                             cmds.append((f"spectrum {1 if en else 0}", rid, m, en))
+                        elif m == "qso.get":
+                            cmds.append(("qso status", rid, "qso.get", None))
+                        elif m == "qso.cq":
+                            slot = "even" if p.get("tx_even", True) else "odd"
+                            mod = str(p.get("modifier", "")).strip()
+                            cmd_s = f"qso cq {slot} {mod}".strip()
+                            cmds.append((cmd_s, rid, "qso.get", None))
+                        elif m == "qso.call":
+                            dx = str(p.get("dx_call", "")).strip()
+                            grid = str(p.get("dx_grid", "")).strip() or "-"
+                            snr = int(p.get("snr", -10))
+                            slot = "even" if p.get("tx_even", True) else "odd"
+                            rx_hz = int(p.get("rx_hz", -1))
+                            cmds.append((f"qso call {dx} {grid} {snr} {slot} {rx_hz}", rid, "qso.get", None))
+                        elif m == "qso.enable":
+                            en = bool(p.get("enable", False))
+                            cmds.append((f"qso enable {1 if en else 0}", rid, "qso.get", None))
+                        elif m == "qso.set_options":
+                            if "auto_seq" in p:
+                                cmds.append((f"qso autoseq {1 if p['auto_seq'] else 0}", None, "_init", None))
+                            if "tx_even" in p:
+                                cmds.append((f"qso slot {'even' if p['tx_even'] else 'odd'}", None, "_init", None))
+                            if "hold_tx" in p:
+                                cmds.append((f"qso hold {1 if p['hold_tx'] else 0}", None, "_init", None))
+                            cmds.append(("qso status", rid, "qso.get", None))
+                        elif m == "qso.select_tx":
+                            idx = int(p.get("tx_idx", 6))
+                            cmds.append((f"qso tx {idx}", rid, "qso.get", None))
+                        elif m == "qso.set_msg":
+                            msg = str(p.get("msg", "")).strip()
+                            cmds.append((f"qso msg {msg}", rid, "qso.get", None))
+                        elif m == "qso.clear":
+                            cmds.append(("qso clear", rid, "qso.get", None))
                         else:
                             send_ws_json({"jsonrpc": "2.0", "id": rid,
                                           "error": {"code": -32601, "message": f"Unknown method: {m}"}})
@@ -404,6 +460,15 @@ class BridgeServer:
                         elif kind == "error" and len(parts) >= 3:
                             send_ws_json({"jsonrpc": "2.0", "method": "event.error",
                                           "params": {"message": parts[2]}})
+                        elif kind == "qso":
+                            send_ws_json({"jsonrpc": "2.0", "method": "event.qso_state",
+                                          "params": parse_qso_kv(parts[2:])})
+                        elif kind == "qso_logged" and len(parts) >= 9:
+                            send_ws_json({"jsonrpc": "2.0", "method": "event.qso_logged", "params": {
+                                "dx_call": parts[2], "dx_grid": parts[3],
+                                "rpt_sent": parts[4], "rpt_rcvd": parts[5],
+                                "freq_hz": int(parts[6]), "date_utc": parts[7], "time_utc": parts[8],
+                            }})
                         await ws_writer.drain()
                         continue
 
@@ -463,6 +528,8 @@ class BridgeServer:
                         res = {"transmitting": kv.get("tx_active") == "1"}
                     elif m == "spectrum.subscribe":
                         res = {"subscribed": extra}
+                    elif m == "qso.get":
+                        res = parse_qso_kv(line.split("\t")[1:])
 
                     send_ws_json({"jsonrpc": "2.0", "id": rid, "result": res})
                     await ws_writer.drain()

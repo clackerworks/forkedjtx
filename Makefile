@@ -9,6 +9,8 @@ ENGINE_CSRCS = \
 	Engine/ini_file.c \
 	Engine/engine_config.c \
 	Engine/rig_controller.c \
+	Engine/ft8_tx.c \
+	Engine/ft8_qso.c \
 	Engine/forkedjtx_engine.c \
 	Engine/fil4_compat.c \
 	Audio/soundin.c \
@@ -372,7 +374,7 @@ WSJT_COBJS = $(WSJT_CSRCS:%.c=$(OBJDIR)/%.c.o) $(WSJT_CRC_SRCS:%.c=$(OBJDIR)/%.c
 JT9_OBJS   = $(OBJDIR)/lib/jt9.o $(OBJDIR)/lib/jt9a.o $(OBJDIR)/lib/shmem.c.o
 
 ENGINE_BINS  = $(BUILDDIR)/forkedjtxd $(BUILDDIR)/forkedjtx-rx $(BUILDDIR)/forkedjtx-rig-probe
-DECODER_BINS = $(BUILDDIR)/wsprd $(BUILDDIR)/jt9
+DECODER_BINS = $(BUILDDIR)/wsprd $(BUILDDIR)/jt9 $(BUILDDIR)/ft8encode
 
 .PHONY: all engine decoders clean install uninstall
 
@@ -451,12 +453,20 @@ $(BUILDDIR)/jt9: $(BUILDDIR)/libwsjt_fort.a $(BUILDDIR)/libwsjt_cxx.a $(JT9_OBJS
 	$(FC) -fopenmp $(JT9_OBJS) $(BUILDDIR)/libwsjt_fort.a $(BUILDDIR)/libwsjt_cxx.a \
 		$(FFTW_LIBS) $(FFTW_THREADS_LIBS) $(RT_LIBS) $(MATH_LIBS) -o $@
 
+$(OBJDIR)/lib/ft8encode.o: lib/ft8encode.f90 $(BUILDDIR)/libwsjt_fort.a
+	@mkdir -p $(dir $@) $(MODDIR)
+	$(FC) $(CPPFLAGS) $(FFLAGS) -J$(MODDIR) -I$(MODDIR) -Ilib -c $< -o $@
+
+$(BUILDDIR)/ft8encode: $(BUILDDIR)/libwsjt_fort.a $(BUILDDIR)/libwsjt_cxx.a $(OBJDIR)/lib/ft8encode.o
+	$(FC) -fopenmp $(OBJDIR)/lib/ft8encode.o $(BUILDDIR)/libwsjt_fort.a $(BUILDDIR)/libwsjt_cxx.a \
+		$(FFTW_LIBS) $(FFTW_THREADS_LIBS) $(RT_LIBS) $(MATH_LIBS) -o $@
+
 install: all
 	mkdir -p $(DESTDIR)$(PREFIX)/bin
 	install -m 755 $(ENGINE_BINS) $(DECODER_BINS) $(DESTDIR)$(PREFIX)/bin
 
 uninstall:
-	for b in forkedjtxd forkedjtx-rx forkedjtx-rig-probe wsprd jt9; do \
+	for b in forkedjtxd forkedjtx-rx forkedjtx-rig-probe wsprd jt9 ft8encode; do \
 		rm -f $(DESTDIR)$(PREFIX)/bin/$$b; \
 	done
 

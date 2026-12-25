@@ -131,6 +131,38 @@
   table.decodes td.msg { white-space: pre; width: 100%; }
   table.decodes tr.period-sep td { border-top: 1px dashed #484f58; }
 
+
+  table.decodes tbody tr.tome { background: rgba(248, 81, 73, 0.24); }
+  table.decodes tbody tr.tome:hover { background: rgba(248, 81, 73, 0.36); }
+
+  .qso-panel {
+    background: var(--panel); border-top: 1px solid var(--border);
+    padding: 7px 12px; display: flex; flex-direction: column; gap: 6px;
+    font-size: 12px; flex: 0 0 auto;
+  }
+  .qso-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .qso-row label { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
+  .qso-dx { font-family: var(--mono); font-weight: 700; color: #f0f6fc; background: #090d12;
+            border: 1px solid var(--border); border-radius: 4px; padding: 2px 7px; min-width: 84px; }
+  .qso-btn-arm { background: #1f2d22; border-color: var(--green); color: #aff5b4; font-weight: 600; }
+  .qso-btn-arm.armed { background: var(--red); border-color: var(--red); color: #fff; }
+  .qso-btn-cq { background: #16293d; border-color: var(--accent); color: #c9e4ff; font-weight: 600; }
+  .qso-tx-grid {
+    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px;
+  }
+  @media (max-width: 1100px) { .qso-tx-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 650px)  { .qso-tx-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .tx-slot-btn {
+    text-align: left; font-family: var(--mono); font-size: 11.5px;
+    padding: 4px 7px; border-radius: 4px; background: #0d1117;
+    border: 1px solid var(--border); color: var(--muted);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .tx-slot-btn:hover { border-color: var(--accent); color: var(--text); }
+  .tx-slot-btn.active { border-color: var(--amber); background: var(--amber-bg); color: #ffd996; font-weight: 600; }
+  .tx-slot-btn.active.armed { border-color: var(--red); background: var(--red-bg); color: #ffb4ae; }
+  .tx-slot-btn .tx-tag { font-size: 10px; opacity: 0.75; margin-right: 4px; }
+
   .log-drawer { background: var(--panel); border-top: 1px solid var(--border); font-family: var(--mono); font-size: 11px; }
   .log-toggle {
     display: flex; align-items: center; justify-content: space-between;
@@ -256,6 +288,36 @@
     </div>
   </div>
 
+  <!-- FT8 Call / Answer QSO Sequencer Panel -->
+  <div class="qso-panel" id="qsoPanel">
+    <div class="qso-row">
+      <span style="font-weight:700; color:var(--accent)">FT8 QSO</span>
+      <span id="qsoStatePill" class="pill">IDLE</span>
+      <label>DX: <span id="qsoDxCall" class="qso-dx">--</span></label>
+      <label>Grid: <span id="qsoDxGrid" style="font-family:var(--mono); color:var(--text)">--</span></label>
+      <label>Sent/Rcvd: <span id="qsoRpts" style="font-family:var(--mono); color:var(--text)">-- / --</span></label>
+      <span id="qsoLoggedPill" class="pill ok">0 QSOs</span>
+      <span class="spacer"></span>
+      <select id="qsoSlotSel" title="FT8 TX Slot Parity">
+        <option value="even">TX Even (:00/:30)</option>
+        <option value="odd">TX Odd (:15/:45)</option>
+      </select>
+      <label><input id="qsoAutoSeq" type="checkbox" checked> Auto-Seq</label>
+      <label><input id="qsoHoldTx" type="checkbox"> Hold TX Hz</label>
+      <button id="qsoCqBtn" class="qso-btn-cq" title="Call CQ on selected slot">Call CQ</button>
+      <button id="qsoArmBtn" class="qso-btn-arm" title="Arm / disarm FT8 transmission on next slot">Enable TX</button>
+      <button id="qsoClearBtn" title="Stop TX and clear DX">Clear</button>
+    </div>
+    <div class="qso-tx-grid" id="qsoTxGrid">
+      <button class="tx-slot-btn" data-tx="1"><span class="tx-tag">Tx1</span><span class="tx-txt">--</span></button>
+      <button class="tx-slot-btn" data-tx="2"><span class="tx-tag">Tx2</span><span class="tx-txt">--</span></button>
+      <button class="tx-slot-btn" data-tx="3"><span class="tx-tag">Tx3</span><span class="tx-txt">--</span></button>
+      <button class="tx-slot-btn" data-tx="4"><span class="tx-tag">Tx4</span><span class="tx-txt">--</span></button>
+      <button class="tx-slot-btn" data-tx="5"><span class="tx-tag">Tx5</span><span class="tx-txt">--</span></button>
+      <button class="tx-slot-btn" data-tx="6"><span class="tx-tag">Tx6</span><span class="tx-txt">--</span></button>
+    </div>
+  </div>
+
   <!-- Collapsible Engine Status Log -->
   <div class="log-drawer" id="logDrawer">
     <div class="log-toggle" id="logToggle">
@@ -311,6 +373,13 @@
     dfHz: 12000 / 2048,
     binCount: 512,
     latestBins: null,
+    myCall: "",
+    qso: {
+      state: "IDLE", tx_enabled: false, auto_seq: true, tx_even: true,
+      hold_tx: false, active_tx: 6, tx_cycles: 0, logged: 0,
+      dx_call: "", dx_grid: "", rpt_sent: "-10", rpt_rcvd: "",
+      active_msg: "", tx_msgs: ["", "", "", "", "", ""],
+    },
   };
 
   function detectBandLabel(hz) {
@@ -583,6 +652,7 @@
     const isWspr = state.mode === "WSPR";
     $("modeSel").value = state.mode;
     $("wsprBadge").style.display = isWspr ? "inline-flex" : "none";
+    $("qsoPanel").style.display = (state.mode === "FT8") ? "flex" : "none";
     $("wsprStatsPill").style.display = isWspr ? "inline-flex" : "none";
     $("cqOnlyWrap").style.display = isWspr ? "none" : "inline-flex";
 
@@ -614,8 +684,11 @@
 
     const tp = $("txPill");
     if (state.transmitting || state.ptt) {
-      tp.textContent = state.transmitting ? "TX TUNE" : "PTT ON";
+      tp.textContent = state.qso.tx_enabled ? "TX FT8" : (state.transmitting ? "TX ON" : "PTT ON");
       tp.className = "pill tx";
+    } else if (state.qso.tx_enabled) {
+      tp.textContent = state.qso.tx_even ? "ARMED EVEN" : "ARMED ODD";
+      tp.className = "pill warn";
     } else {
       tp.textContent = "RX";
       tp.className = "pill ok";
@@ -634,12 +707,99 @@
     $("rxMeterVal").textContent = `${db.toFixed(1)} dB`;
   }
 
+
+  function baseCall(c) {
+    const clean = (c || "").replace(/[<>]/g, "").trim().toUpperCase();
+    const parts = clean.split("/");
+    if (parts.length <= 1) return clean;
+    return parts.reduce((a, b) => (b.length > a.length ? b : a), "");
+  }
+
+  function isDirectedToMe(msg) {
+    if (!state.myCall || !msg) return false;
+    const first = msg.trim().split(/\s+/)[0] || "";
+    if (!first || first === "CQ") return false;
+    return baseCall(first) === baseCall(state.myCall);
+  }
+
+  function parseDecodeForAnswer(d) {
+    const toks = (d.message || "").trim().split(/\s+/).filter(Boolean);
+    if (toks.length < 2) return null;
+    let dxCall = "", dxGrid = "";
+    const isGrid4 = s => /^[A-R]{2}[0-9]{2}$/i.test(s) && s.toUpperCase() !== "RR73";
+    if (toks[0].toUpperCase() === "CQ") {
+      if (toks.length >= 3 && !isGrid4(toks[2]) && /^[A-Z0-9]{1,4}$/i.test(toks[1]) && !/\d/.test(toks[1])) {
+        dxCall = toks[2];
+        if (toks.length >= 4 && isGrid4(toks[3])) dxGrid = toks[3];
+      } else {
+        dxCall = toks[1];
+        if (toks.length >= 3 && isGrid4(toks[2])) dxGrid = toks[2];
+      }
+    } else {
+      dxCall = toks[1];
+      if (toks.length >= 3 && isGrid4(toks[2])) dxGrid = toks[2];
+    }
+    dxCall = dxCall.replace(/[<>]/g, "").toUpperCase();
+    if (!dxCall || dxCall === "..." || baseCall(dxCall) === baseCall(state.myCall)) return null;
+    const sec = parseInt(String(d.utc || "00").slice(-2), 10) || 0;
+    const decodedEven = (sec % 30) < 15;
+    return { dxCall, dxGrid: dxGrid.toUpperCase(), txEven: !decodedEven };
+  }
+
+  function answerDecode(d) {
+    if (state.mode !== "FT8") return;
+    const info = parseDecodeForAnswer(d);
+    if (!info) return;
+    state.rxFreqHz = d.freq_hz;
+    if (!state.qso.hold_tx) state.txFreqHz = d.freq_hz;
+    syncRxTxInputs(false);
+    rpc("qso.call", {
+      dx_call: info.dxCall,
+      dx_grid: info.dxGrid,
+      snr: d.snr,
+      tx_even: info.txEven,
+      rx_hz: d.freq_hz,
+    }).then(renderQsoUi).catch(e => appendLog(`qso.call: ${e}`, true));
+  }
+
+  function renderQsoUi(q) {
+    if (q) state.qso = q;
+    const cur = state.qso;
+    const sp = $("qsoStatePill");
+    sp.textContent = cur.state || "IDLE";
+    sp.className = "pill " + (cur.tx_enabled ? (state.transmitting ? "tx" : "warn") : "");
+    $("qsoDxCall").textContent = cur.dx_call || "--";
+    $("qsoDxGrid").textContent = cur.dx_grid || "--";
+    $("qsoRpts").textContent = `${cur.rpt_sent || "--"} / ${cur.rpt_rcvd || "--"}`;
+    $("qsoLoggedPill").textContent = `${cur.logged || 0} QSOs`;
+    $("qsoSlotSel").value = cur.tx_even ? "even" : "odd";
+    $("qsoAutoSeq").checked = !!cur.auto_seq;
+    $("qsoHoldTx").checked = !!cur.hold_tx;
+
+    const arm = $("qsoArmBtn");
+    arm.textContent = cur.tx_enabled ? "TX Enabled" : "Enable TX";
+    arm.classList.toggle("armed", !!cur.tx_enabled);
+
+    const btns = $("qsoTxGrid").querySelectorAll(".tx-slot-btn");
+    btns.forEach(btn => {
+      const idx = Number(btn.dataset.tx);
+      const msg = (cur.tx_msgs && cur.tx_msgs[idx - 1]) || "--";
+      btn.querySelector(".tx-txt").textContent = msg;
+      btn.title = `Tx${idx}: ${msg}`;
+      btn.classList.toggle("active", cur.active_tx === idx);
+      btn.classList.toggle("armed", cur.active_tx === idx && !!cur.tx_enabled);
+    });
+    updateRigUi();
+  }
+
   function makeFtRow(d, addSep) {
     const tr = document.createElement("tr");
     const isRxMatch = Math.abs(d.freq_hz - state.rxFreqHz) <= 100;
-    if (d.is_cq) tr.classList.add("cq");
+    if (isDirectedToMe(d.message)) tr.classList.add("tome");
+    else if (d.is_cq) tr.classList.add("cq");
     else if (isRxMatch) tr.classList.add("rxmatch");
     if (addSep) tr.classList.add("period-sep");
+    tr.title = "Click = tune RX Hz · Double-click = answer station (FT8)";
     tr.innerHTML =
       `<td>${d.utc}</td>` +
       `<td style="text-align:right">${d.snr >= 0 ? "+" : ""}${d.snr}</td>` +
@@ -651,6 +811,7 @@
       state.rxFreqHz = d.freq_hz;
       syncRxTxInputs(true);
     });
+    tr.addEventListener("dblclick", () => answerDecode(d));
     return tr;
   }
 
@@ -813,6 +974,11 @@
         if (st.rx_level_db > -90) updateRxMeter(st.rx_level_db);
         syncRxTxInputs(false);
 
+        const cfg = await rpc("get_config");
+        if (cfg && cfg.my_callsign) state.myCall = cfg.my_callsign;
+        const q = await rpc("qso.get");
+        if (q) renderQsoUi(q);
+
         const hist = await rpc("get_decodes", { limit: 200 });
         if (hist && Array.isArray(hist.decodes)) {
           state.decodes = hist.decodes;
@@ -872,6 +1038,10 @@
         updateRigUi();
       } else if (m === "event.status") {
         appendLog(p.message || "");
+      } else if (m === "event.qso_state") {
+        renderQsoUi(p);
+      } else if (m === "event.qso_logged") {
+        appendLog(`QSO LOGGED: ${p.dx_call} (${p.dx_grid || "-"}) sent=${p.rpt_sent} rcvd=${p.rpt_rcvd}`);
       } else if (m === "event.error") {
         appendLog(p.message || "Unknown error", true);
       }
@@ -935,6 +1105,32 @@
   $("haltBtn").addEventListener("click", () => {
     rpc("tx.halt").catch(e => appendLog(`tx.halt: ${e}`, true));
   });
+  $("qsoCqBtn").addEventListener("click", () => {
+    const tx_even = $("qsoSlotSel").value === "even";
+    rpc("qso.cq", { tx_even }).then(renderQsoUi).catch(e => appendLog(`qso.cq: ${e}`, true));
+  });
+  $("qsoArmBtn").addEventListener("click", () => {
+    const enable = !state.qso.tx_enabled;
+    rpc("qso.enable", { enable }).then(renderQsoUi).catch(e => appendLog(`qso.enable: ${e}`, true));
+  });
+  $("qsoClearBtn").addEventListener("click", () => {
+    rpc("qso.clear").then(renderQsoUi).catch(e => appendLog(`qso.clear: ${e}`, true));
+  });
+  $("qsoSlotSel").addEventListener("change", () => {
+    rpc("qso.set_options", { tx_even: $("qsoSlotSel").value === "even" }).then(renderQsoUi).catch(() => {});
+  });
+  $("qsoAutoSeq").addEventListener("change", () => {
+    rpc("qso.set_options", { auto_seq: $("qsoAutoSeq").checked }).then(renderQsoUi).catch(() => {});
+  });
+  $("qsoHoldTx").addEventListener("change", () => {
+    rpc("qso.set_options", { hold_tx: $("qsoHoldTx").checked }).then(renderQsoUi).catch(() => {});
+  });
+  $("qsoTxGrid").querySelectorAll(".tx-slot-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      rpc("qso.select_tx", { tx_idx: Number(btn.dataset.tx) }).then(renderQsoUi).catch(() => {});
+    });
+  });
+
 
   $("paletteSel").addEventListener("change", () => { colorLut = makeLut($("paletteSel").value); });
   $("wfSubChk").addEventListener("change", () => {

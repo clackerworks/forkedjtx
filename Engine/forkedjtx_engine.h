@@ -17,6 +17,8 @@
 #include "Engine/posix_shm.h"
 #include "Engine/rig_controller.h"
 #include "Engine/tone_gen.h"
+#include "Engine/ft8_qso.h"
+#include "Engine/ft8_tx.h"
 
 struct fftwf_plan_s;
 
@@ -71,6 +73,8 @@ typedef struct {
   void (*on_tx_state)(void * ctx, bool transmitting);
   void (*on_status)(void * ctx, char const * msg);
   void (*on_error)(void * ctx, char const * err);
+  void (*on_qso_state)(void * ctx, ft8_qso_t const * qso);
+  void (*on_qso_logged)(void * ctx, ft8_qso_log_t const * entry);
 } engine_callbacks_t;
 
 typedef void (*child_line_cb)(void * ctx, char const * line);
@@ -103,6 +107,7 @@ typedef struct {
   char shm_key[64];
   char jt9_path[256];
   char wsprd_path[256];
+  char ft8encode_path[256];
   char data_dir[256];
 
   pthread_mutex_t state_mu;
@@ -159,6 +164,16 @@ typedef struct {
   struct fftwf_plan_s * fft_plan;
   float hann_win[ENGINE_SPECTRUM_FFT_SIZE];
 
+  /* FT8 QSO state machine & timed TX scheduler */
+  pthread_mutex_t qso_mu;
+  ft8_qso_t qso;
+  int16_t * tx_pcm;
+  atomic_size_t tx_pcm_pos;
+  atomic_bool tx_pcm_active;
+  atomic_bool tx_sched_stop;
+  bool tx_sched_started;
+  pthread_t tx_sched_thread;
+
   /* Callbacks */
   pthread_mutex_t cb_mu;
   engine_callbacks_t cbs;
@@ -186,6 +201,17 @@ void engine_set_dial_freq(forkedjtx_engine_t * e, freq_hz_t hz);
 void engine_set_ptt(forkedjtx_engine_t * e, bool on);
 void engine_start_tune(forkedjtx_engine_t * e, double audio_hz);
 void engine_stop_tune(forkedjtx_engine_t * e);
+void engine_halt_tx(forkedjtx_engine_t * e);
+
+void engine_qso_get(forkedjtx_engine_t * e, ft8_qso_t * out);
+void engine_qso_cq(forkedjtx_engine_t * e, bool tx_even, char const * modifier);
+void engine_qso_call(forkedjtx_engine_t * e, char const * dx_call, char const * dx_grid,
+                     int snr, bool tx_even, int rx_hz);
+void engine_qso_set_enable(forkedjtx_engine_t * e, bool enable);
+void engine_qso_set_options(forkedjtx_engine_t * e, int auto_seq, int tx_even, int hold_tx);
+void engine_qso_select_tx(forkedjtx_engine_t * e, int tx_idx);
+void engine_qso_set_msg(forkedjtx_engine_t * e, char const * msg);
+void engine_qso_clear(forkedjtx_engine_t * e);
 
 void engine_get_status(forkedjtx_engine_t * e, engine_status_t * out);
 size_t engine_get_recent_decodes(forkedjtx_engine_t * e, int limit, decoded_msg_t * out, size_t max_out);

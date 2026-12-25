@@ -209,6 +209,23 @@ static void cb_error(void * ctx, char const * err)
   enqueue_event(d, false, line);
 }
 
+static void cb_qso_state(void * ctx, ft8_qso_t const * qso)
+{
+  char tsv[1024], line[1088];
+  ft8_qso_to_tsv(qso, tsv, sizeof(tsv));
+  snprintf(line, sizeof(line), "event\tqso\t%s", tsv);
+  enqueue_event((daemon_server_t *)ctx, false, line);
+}
+
+static void cb_qso_logged(void * ctx, ft8_qso_log_t const * e)
+{
+  char line[256];
+  snprintf(line, sizeof(line), "event\tqso_logged\t%s\t%s\t%s\t%s\t%llu\t%s\t%s",
+           e->dx_call, e->dx_grid, e->rpt_sent, e->rpt_rcvd,
+           (unsigned long long)e->freq_hz, e->date_utc, e->time_utc);
+  enqueue_event((daemon_server_t *)ctx, false, line);
+}
+
 /* --- Client I/O & command dispatch --- */
 static void send_line(daemon_client_t * c, char const * line, bool droppable)
 {
@@ -245,7 +262,7 @@ static bool handle_command(daemon_server_t * d, daemon_client_t * c, char const 
     return false;
   }
   if (strcmp(cmd, "help") == 0) {
-    send_line(c, "ok commands: ping status config set save decodes start stop mode depth rxfreq freq ptt tune halt spectrum events watch quit", false);
+    send_line(c, "ok commands: ping status config set save decodes start stop mode depth rxfreq freq ptt tune halt qso spectrum events watch quit", false);
     return true;
   }
   if (strcmp(cmd, "ping") == 0) {
@@ -407,9 +424,75 @@ static bool handle_command(daemon_server_t * d, daemon_client_t * c, char const 
     return true;
   }
   if (strcmp(cmd, "halt") == 0) {
-    engine_stop_tune(d->engine);
-    engine_set_ptt(d->engine, false);
+    engine_halt_tx(d->engine);
     send_line(c, atomic_load(&d->engine->transmitting) ? "ok tx_active=1" : "ok tx_active=0", false);
+    return true;
+  }
+  if (strcmp(cmd, "qso") == 0) {
+    char sub[32] = "status";
+    int spos = 0;
+    sscanf(rest, "%31s%n", sub, &spos);
+    for (char * p = sub; *p; ++p) *p = (char)tolower((unsigned char)*p);
+    char const * arg = rest + spos;
+    while (*arg && isspace((unsigned char)*arg)) ++arg;
+
+    if (strcmp(sub, "cq") == 0) {
+      char slot[16] = "", mod[16] = "";
+      int got = sscanf(arg, "%15s %15s", slot, mod);
+      ft8_qso_t cur;
+      engine_qso_get(d->engine, &cur);
+      bool ev = cur.tx_even;
+      char const * modifier = "";
+      if (got >= 1) {
+        if (strcasecmp(slot, "even") == 0 || strcmp(slot, "0") == 0) ev = true;
+        else if (strcasecmp(slot, "odd") == 0 || strcmp(slot, "1") == 0) ev = false;
+        else modifier = slot;
+      }
+      if (got >= 2) modifier = mod;
+      engine_qso_cq(d->engine, ev, modifier);
+    } else if (strcmp(sub, "call") == 0) {
+      char dx[32] = "", grid[16] = "", slot[16] = "";
+      int snr = -10, rx_hz = -1;
+      int got = sscanf(arg, "%31s %15s %d %15s %d", dx, grid, &snr, slot, &rx_hz);
+      if (got < 1) { send_line(c, "err usage: qso call <dx_call> [grid|-] [snr] [even|odd] [rx_hz]", false); return true; }
+      if (strcmp(grid, "-") == 0) grid[0] = '\0';
+      ft8_qso_t cur;
+      engine_qso_get(d->engine, &cur);
+      bool ev = cur.tx_even;
+      if (got >= 4) {
+        if (strcasecmp(slot, "even") == 0 || strcmp(slot, "0") == 0) ev = true;
+        else if (strcasecmp(slot, "odd") == 0 || strcmp(slot, "1") == 0) ev = false;
+      }
+      engine_qso_call(d->engine, dx, grid, snr, ev, rx_hz);
+    } else if (strcmp(sub, "enable") == 0) {
+      engine_qso_set_enable(d->engine, parse_on_off(arg, true));
+    } else if (strcmp(sub, "slot") == 0) {
+      bool ev = (strcasecmp(arg, "even") == 0 || strcmp(arg, "0") == 0);
+      engine_qso_set_options(d->engine, -1, ev ? 1 : 0, -1);
+    } else if (strcmp(sub, "autoseq") == 0) {
+      engine_qso_set_options(d->engine, parse_on_off(arg, true) ? 1 : 0, -1, -1);
+    } else if (strcmp(sub, "hold") == 0) {
+      engine_qso_set_options(d->engine, -1, -1, parse_on_off(arg, false) ? 1 : 0);
+    } else if (strcmp(sub, "tx") == 0) {
+      int idx = atoi(arg);
+      if (idx < 1 || idx > 6) { send_line(c, "err tx index must be 1..6", false); return true; }
+      engine_qso_select_tx(d->engine, idx);
+    } else if (strcmp(sub, "msg") == 0) {
+      if (!*arg) { send_line(c, "err missing message", false); return true; }
+      engine_qso_set_msg(d->engine, arg);
+    } else if (strcmp(sub, "clear") == 0) {
+      engine_qso_clear(d->engine);
+    } else if (strcmp(sub, "status") != 0) {
+      send_line(c, "err unknown qso subcommand (status|cq|call|enable|slot|autoseq|hold|tx|msg|clear)", false);
+      return true;
+    }
+
+    ft8_qso_t snap;
+    engine_qso_get(d->engine, &snap);
+    char tsv[1024], out[1088];
+    ft8_qso_to_tsv(&snap, tsv, sizeof(tsv));
+    snprintf(out, sizeof(out), "ok\t%s", tsv);
+    send_line(c, out, false);
     return true;
   }
   if (strcmp(cmd, "spectrum") == 0) {
@@ -565,7 +648,9 @@ void daemon_init(daemon_server_t * d, forkedjtx_engine_t * engine)
       .on_decode_finished = cb_decode_finished,
       .on_tx_state = cb_tx_state,
       .on_status = cb_status,
-      .on_error = cb_error
+      .on_error = cb_error,
+      .on_qso_state = cb_qso_state,
+      .on_qso_logged = cb_qso_logged
     };
     engine_set_callbacks(engine, &cbs);
   }
