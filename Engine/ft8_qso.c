@@ -13,7 +13,7 @@ char const * ft8_qso_state_name(ft8_qso_state_t st)
   case QSO_CALLING:    return "CALLING";
   case QSO_REPORT:     return "REPORT";
   case QSO_RREPORT:    return "RREPORT";
-  case QSO_RR73:       return "RR73";
+  case QSO_RR73:       return "RRR";
   case QSO_SENT73:     return "SENT73";
   default:             return "IDLE";
   }
@@ -244,7 +244,7 @@ void ft8_qso_gen_msgs(ft8_qso_t * q)
     snprintf(q->tx_msgs[0], sizeof(q->tx_msgs[0]), "<%s> %s", dx, mc);
     snprintf(q->tx_msgs[1], sizeof(q->tx_msgs[1]), "%s <%s> %s", dx_rpt, mc, rpt);
     snprintf(q->tx_msgs[2], sizeof(q->tx_msgs[2]), "%s <%s> R%s", dx_rpt, mc, rpt);
-    snprintf(q->tx_msgs[3], sizeof(q->tx_msgs[3]), "<%s> %s RR73", dx, mc);
+    snprintf(q->tx_msgs[3], sizeof(q->tx_msgs[3]), "<%s> %s RRR", dx, mc);
     snprintf(q->tx_msgs[4], sizeof(q->tx_msgs[4]), "<%s> %s 73", dx, mc);
   } else if (!dx_std) {
     /* Standard my_call calling nonstandard dx_call:
@@ -259,14 +259,14 @@ void ft8_qso_gen_msgs(ft8_qso_t * q)
     else          snprintf(q->tx_msgs[0], sizeof(q->tx_msgs[0]), "<%s> %s", dx, mc_rpt);
     snprintf(q->tx_msgs[1], sizeof(q->tx_msgs[1]), "<%s> %s %s", dx, mc_rpt, rpt);
     snprintf(q->tx_msgs[2], sizeof(q->tx_msgs[2]), "<%s> %s R%s", dx, mc_rpt, rpt);
-    snprintf(q->tx_msgs[3], sizeof(q->tx_msgs[3]), "%s <%s> RR73", dx, mc);
+    snprintf(q->tx_msgs[3], sizeof(q->tx_msgs[3]), "%s <%s> RRR", dx, mc);
     snprintf(q->tx_msgs[4], sizeof(q->tx_msgs[4]), "%s <%s> 73", dx, mc);
   } else {
     if (grid4[0]) snprintf(q->tx_msgs[0], sizeof(q->tx_msgs[0]), "%s %s %s", dx, mc, grid4);
     else          snprintf(q->tx_msgs[0], sizeof(q->tx_msgs[0]), "%s %s", dx, mc);
     snprintf(q->tx_msgs[1], sizeof(q->tx_msgs[1]), "%s %s %s", dx, mc, rpt);
     snprintf(q->tx_msgs[2], sizeof(q->tx_msgs[2]), "%s %s R%s", dx, mc, rpt);
-    snprintf(q->tx_msgs[3], sizeof(q->tx_msgs[3]), "%s %s RR73", dx, mc);
+    snprintf(q->tx_msgs[3], sizeof(q->tx_msgs[3]), "%s %s RRR", dx, mc);
     snprintf(q->tx_msgs[4], sizeof(q->tx_msgs[4]), "%s %s 73", dx, mc);
   }
 
@@ -366,6 +366,9 @@ bool ft8_qso_on_decode(ft8_qso_t * q, char const * decoded_msg, int snr,
   }
   if (ntok < 2) return false;
   if (strcmp(tok[0], "CQ") == 0) return false;
+  for (int i = 0; i < ntok; ++i) {
+    if (strcmp(tok[i], "?") == 0) return false; /* ignore low-confidence AP false decodes */
+  }
 
   char to_call[32], from_call[32];
   strip_brackets(tok[0], to_call, sizeof(to_call));
@@ -459,30 +462,15 @@ bool ft8_qso_on_decode(ft8_qso_t * q, char const * decoded_msg, int snr,
   if (q->state == QSO_REPORT) {
     if (is_rpt && has_r) {
       snprintf(q->rpt_rcvd, sizeof(q->rpt_rcvd), "%s", rpt_val);
-      q->state = QSO_RR73;
+      q->state = QSO_RR73; /* Tx4 = RRR (repeats until DX replies 73) */
       q->active_tx_idx = 4;
       q->tx_cycles = 0;
       q->tx_enabled = true;
       ft8_qso_gen_msgs(q);
       return true;
     }
-    if (is_rr73 || is_73) {
-      if (!q->qso_logged_this_contact && q->dx_call[0]) {
-        q->qso_logged_this_contact = true;
-        ++q->logged_count;
-        if (should_log) *should_log = true;
-        if (log_out) fill_log_entry(q, dial_freq_hz, log_out);
-      }
-      q->state = QSO_IDLE;
-      q->tx_enabled = false;
-      return true;
-    }
-    return false;
-  }
-
-  if (q->state == QSO_RREPORT) {
     if (is_rr73) {
-      q->state = QSO_SENT73;
+      q->state = QSO_SENT73; /* DX sent RR73/RRR -> reply with 73 once & log */
       q->active_tx_idx = 5;
       q->tx_cycles = 0;
       q->tx_enabled = true;
@@ -498,6 +486,42 @@ bool ft8_qso_on_decode(ft8_qso_t * q, char const * decoded_msg, int snr,
       }
       q->state = QSO_IDLE;
       q->tx_enabled = false;
+      return true;
+    }
+    return false;
+  }
+
+  if (q->state == QSO_RREPORT) {
+    if (is_rr73) {
+      q->state = QSO_SENT73; /* DX confirmed with RRR/RR73 -> send 73 once & log */
+      q->active_tx_idx = 5;
+      q->tx_cycles = 0;
+      q->tx_enabled = true;
+      ft8_qso_gen_msgs(q);
+      return true;
+    }
+    if (is_73) {
+      if (!q->qso_logged_this_contact && q->dx_call[0]) {
+        q->qso_logged_this_contact = true;
+        ++q->logged_count;
+        if (should_log) *should_log = true;
+        if (log_out) fill_log_entry(q, dial_freq_hz, log_out);
+      }
+      q->state = QSO_IDLE;
+      q->tx_enabled = false;
+      return true;
+    }
+    return false;
+  }
+
+  if (q->state == QSO_RR73) {
+    /* We are sending RRR (Tx4); wait for DX to acknowledge with 73 (or RR73), then send 73 once & log. */
+    if (is_73 || is_rr73) {
+      q->state = QSO_SENT73;
+      q->active_tx_idx = 5;
+      q->tx_cycles = 0;
+      q->tx_enabled = true;
+      ft8_qso_gen_msgs(q);
       return true;
     }
     return false;
@@ -528,8 +552,9 @@ bool ft8_qso_on_tx_done(ft8_qso_t * q, uint64_t dial_freq_hz,
   if (watchdog_tripped) *watchdog_tripped = false;
   ++q->tx_cycles;
 
-  /* Final message transmitted (RR73 or 73): log QSO and disarm TX cleanly */
-  if (q->state == QSO_RR73 || q->state == QSO_SENT73) {
+  /* Final message transmitted (73): log QSO and disarm TX cleanly.
+   * RRR (QSO_RR73) keeps repeating until DX replies with 73 or TX watchdog trips. */
+  if (q->state == QSO_SENT73) {
     if (!q->qso_logged_this_contact && q->dx_call[0]) {
       q->qso_logged_this_contact = true;
       ++q->logged_count;

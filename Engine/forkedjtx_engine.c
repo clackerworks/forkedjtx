@@ -677,10 +677,14 @@ static void on_jt9_stdout(void * ctx, char const * line)
     ft8_qso_log_t log_entry;
     ft8_qso_t snap;
     pthread_mutex_lock(&e->qso_mu);
+    ft8_qso_state_t prev_st = e->qso.state;
     bool changed = ft8_qso_on_decode(&e->qso, msg.message, msg.snr, msg.dial_freq_hz,
                                      &should_log, &log_entry);
     snap = e->qso;
     pthread_mutex_unlock(&e->qso_mu);
+    if (changed && prev_st == QSO_CALLING_CQ && msg.freq_hz >= 200 && msg.freq_hz <= 3000) {
+      atomic_store(&e->rx_freq_hz, msg.freq_hz);
+    }
     if (should_log) emit_qso_logged(e, &log_entry);
     if (changed) emit_qso_state(e, &snap);
   }
@@ -1383,6 +1387,8 @@ void engine_set_data_dir(forkedjtx_engine_t * e, char const * dir)
 
 void engine_set_mode(forkedjtx_engine_t * e, char const * mode)
 {
+  engine_halt_tx(e);
+
   char const * norm = "FT8";
   double period = 15.0;
   if (mode && strcasecmp(mode, "FT4") == 0) { norm = "FT4"; period = 7.5; }
