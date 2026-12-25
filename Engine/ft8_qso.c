@@ -482,6 +482,17 @@ bool ft8_qso_on_decode(ft8_qso_t * q, char const * decoded_msg, int snr,
       ft8_qso_gen_msgs(q);
       return true;
     }
+    if (is_rpt && !has_r) {
+      /* WSJT-X mainwindow.cpp rule: plain report while in REPORT -> save rpt_rcvd & advance to Tx3 (R-report) */
+      format_snr(snr, q->rpt_sent, sizeof(q->rpt_sent));
+      snprintf(q->rpt_rcvd, sizeof(q->rpt_rcvd), "%s", rpt_val);
+      q->state = QSO_RREPORT;
+      q->active_tx_idx = 3;
+      q->tx_cycles = 0;
+      q->tx_enabled = true;
+      ft8_qso_gen_msgs(q);
+      return true;
+    }
     if (is_rr73) {
       q->state = QSO_SENT73; /* DX sent RR73/RRR -> reply with 73 once & log */
       q->active_tx_idx = 5;
