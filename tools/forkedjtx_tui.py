@@ -92,7 +92,7 @@ def extract_sender(msg: str) -> str:
     return toks[1].replace("<", "").replace(">", "").upper()
 
 
-def parse_decode_for_answer(d: dict, my_call: str):
+def parse_decode_for_answer(d: dict, my_call: str, mode: str = "FT8"):
     toks = (d.get("message") or "").strip().split()
     if len(toks) < 2:
         return None
@@ -118,7 +118,7 @@ def parse_decode_for_answer(d: dict, my_call: str):
         return None
     utc = str(d.get("utc", "00"))
     sec = int(utc[-2:]) if len(utc) >= 2 and utc[-2:].isdigit() else 0
-    decoded_even = (sec % 30) < 15
+    decoded_even = ((sec % 15) < 7) if mode == "FT4" else ((sec % 30) < 15)
     return dx_call, dx_grid.upper(), (not decoded_even)
 
 
@@ -362,14 +362,14 @@ class ForkedJtxTui:
                 msg = parts[2]
                 self.last_log = msg
                 self.last_err = False
-                m = re.match(r"^TX FT8 \[(EVEN|ODD)\]: (.+) @ (\d+) Hz$", msg)
+                m = re.match(r"^TX (FT8|FT4) \[(EVEN|ODD)\]: (.+) @ (\d+) Hz$", msg)
                 if m:
                     self.append_decode({
-                        "mode": "FT8",
+                        "mode": m.group(1),
                         "utc": time.strftime("%H%M%S", time.gmtime()),
-                        "snr": 0, "dt": 0.0, "freq_hz": int(m.group(3)),
+                        "snr": 0, "dt": 0.0, "freq_hz": int(m.group(4)),
                         "dial_freq_hz": self.status["dial"], "is_cq": False,
-                        "message": m.group(2), "raw": msg, "is_tx": True,
+                        "message": m.group(3), "raw": msg, "is_tx": True,
                     })
             elif kind == "error" and len(parts) >= 3:
                 self.last_log = f"ERR: {parts[2]}"
@@ -610,10 +610,10 @@ class ForkedJtxTui:
             self.last_log = f"Filter: '{self.filter_text}'" if self.filter_text else "Filter cleared"
             self.last_err = False
         elif ch in (10, 13, curses.KEY_ENTER):
-            if mode == "FT8" and n > 0:
+            if mode in ("FT8", "FT4") and n > 0:
                 idx = (n - 1) if self.selected < 0 else min(self.selected, n - 1)
                 d = rows[idx]
-                parsed = parse_decode_for_answer(d, self.my_call)
+                parsed = parse_decode_for_answer(d, self.my_call, mode)
                 if parsed:
                     dx, grid, tx_even = parsed
                     slot = "even" if tx_even else "odd"
@@ -645,7 +645,7 @@ class ForkedJtxTui:
         elif ch == ord("v"):
             self.show_spectrum = not self.show_spectrum
             self.send_cmd("spectrum on" if self.show_spectrum else "spectrum off", "_sp")
-        elif ch == ord("c") and mode == "FT8":
+        elif ch == ord("c") and mode in ("FT8", "FT4"):
             slot = "even" if self.qso["tx_even"] else "odd"
             self.send_cmd(f"qso cq {slot}", "qso")
         elif ch == ord("e"):
@@ -659,15 +659,15 @@ class ForkedJtxTui:
             self.send_cmd("halt", "halt")
             self.send_cmd("qso status", "qso")
             self.send_cmd("wspr status", "wspr")
-        elif ch == ord("x") and mode == "FT8":
+        elif ch == ord("x") and mode in ("FT8", "FT4"):
             self.send_cmd("qso clear", "qso")
-        elif ch in (ord("1"), ord("2"), ord("3"), ord("4"), ord("5"), ord("6")) and mode == "FT8":
+        elif ch in (ord("1"), ord("2"), ord("3"), ord("4"), ord("5"), ord("6")) and mode in ("FT8", "FT4"):
             self.send_cmd(f"qso tx {ch - ord('0')}", "qso")
-        elif ch == ord("s") and mode == "FT8":
+        elif ch == ord("s") and mode in ("FT8", "FT4"):
             self.send_cmd(f"qso slot {'odd' if self.qso['tx_even'] else 'even'}", "qso")
-        elif ch == ord("o") and mode == "FT8":
+        elif ch == ord("o") and mode in ("FT8", "FT4"):
             self.send_cmd(f"qso hold {0 if self.qso['hold_tx'] else 1}", "qso")
-        elif ch == ord("a") and mode == "FT8":
+        elif ch == ord("a") and mode in ("FT8", "FT4"):
             self.send_cmd(f"qso autoseq {0 if self.qso['auto_seq'] else 1}", "qso")
         elif ch == ord("m"):
             order = ["FT8", "FT4", "WSPR"]
@@ -806,7 +806,7 @@ class ForkedJtxTui:
 
         # Warn yellow in last 2.5s before our armed TX slot!
         armed_next = (
-            (mode == "FT8" and self.qso["tx_enabled"] and (self.qso["tx_even"] != is_even_now) and (trp - slot_pos) <= 2.5) or
+            (mode in ("FT8", "FT4") and self.qso["tx_enabled"] and (self.qso["tx_even"] != is_even_now) and (trp - slot_pos) <= 2.5) or
             (mode == "WSPR" and (self.wspr["tx_enabled"] or self.wspr["tx_next"]) and (trp - slot_pos) <= 5.0)
         )
         dial_mhz = f"{self.status['dial']/1e6:.6f}" if self.status["dial"] > 0 else "--------"
@@ -848,7 +848,7 @@ class ForkedJtxTui:
             stdscr.addstr(y_hdr, left_w, "│", curses.A_REVERSE)
             stdscr.addnstr(y_hdr, right_x, rhdr.ljust(right_w), right_w, curses.A_REVERSE)
 
-        panel_h = 3 if mode == "FT8" else 2
+        panel_h = 3 if mode in ("FT8", "FT4") else 2
         footer_y = h - panel_h - 2
         list_y = y_hdr + 1
         list_h = max(1, footer_y - list_y)
@@ -944,13 +944,13 @@ class ForkedJtxTui:
         # Separator + Mode Panel
         stdscr.hline(footer_y, 0, curses.ACS_HLINE, w - 1)
         py = footer_y + 1
-        if mode == "FT8":
+        if mode in ("FT8", "FT4"):
             q = self.qso
             arm = f"TX:ARMED({q['tx_cycles']}/6)" if q["tx_enabled"] else "TX:OFF"
             slot = "EVEN" if q["tx_even"] else "ODD"
             opts = f"Slot:{slot} Auto:{'ON' if q['auto_seq'] else 'OFF'} HoldTX:{'ON' if q['hold_tx'] else 'OFF'}"
             p1 = (
-                f" FT8 QSO [{q['state']}] {arm} | DX:{q['dx_call'] or '--'} ({q['dx_grid'] or '----'}) "
+                f" {mode} QSO [{q['state']}] {arm} | DX:{q['dx_call'] or '--'} ({q['dx_grid'] or '----'}) "
                 f"S:{q['rpt_sent']} R:{q['rpt_rcvd'] or '--'} | QSOs:{len(self.worked)} | {opts}"
             )
             stdscr.addnstr(py, 0, p1.ljust(w), w - 1, C_TOME if q["tx_enabled"] else C_OK)

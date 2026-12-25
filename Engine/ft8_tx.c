@@ -12,11 +12,12 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-bool ft8_encode_tones(char const * ft8encode_bin, char const * msg,
-                      int tones_out[FT8_NSYM], char * msgsent_out, size_t msgsent_sz,
-                      char * err_out, size_t err_sz)
+static bool encode_tones_impl(char const * bin, bool is_ft4, char const * msg,
+                              int * tones_out, int nsym, int max_tone,
+                              char * msgsent_out, size_t msgsent_sz,
+                              char * err_out, size_t err_sz)
 {
-  if (!ft8encode_bin || !*ft8encode_bin || !msg || !*msg) {
+  if (!bin || !*bin || !msg || !*msg) {
     if (err_out) snprintf(err_out, err_sz, "Missing ft8encode path or empty message");
     return false;
   }
@@ -37,8 +38,13 @@ bool ft8_encode_tones(char const * ft8encode_bin, char const * msg,
     dup2(outp[1], STDOUT_FILENO);
     dup2(outp[1], STDERR_FILENO);
     close(outp[0]); close(outp[1]);
-    char * const argv[] = { (char *)ft8encode_bin, (char *)msg, NULL };
-    execvp(ft8encode_bin, argv);
+    if (is_ft4) {
+      char * const argv[] = { (char *)bin, (char *)"--ft4", (char *)msg, NULL };
+      execvp(bin, argv);
+    } else {
+      char * const argv[] = { (char *)bin, (char *)msg, NULL };
+      execvp(bin, argv);
+    }
     _exit(127);
   }
 
@@ -57,7 +63,7 @@ bool ft8_encode_tones(char const * ft8encode_bin, char const * msg,
   int status = 0;
   waitpid(pid, &status, 0);
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-    if (err_out) snprintf(err_out, err_sz, "ft8encode rejected '%s': %.160s", msg, buf);
+    if (err_out) snprintf(err_out, err_sz, "ft8encode rejected '%.48s': %.160s", msg, buf);
     return false;
   }
 
@@ -67,10 +73,10 @@ bool ft8_encode_tones(char const * ft8encode_bin, char const * msg,
     return false;
   }
   tp += 6;
-  for (int i = 0; i < FT8_NSYM; ++i) {
+  for (int i = 0; i < nsym; ++i) {
     char * endp = NULL;
     long v = strtol(tp, &endp, 10);
-    if (!endp || endp == tp || v < 0 || v > 7) {
+    if (!endp || endp == tp || v < 0 || v > max_tone) {
       if (err_out) snprintf(err_out, err_sz, "ft8encode invalid tone at index %d", i);
       return false;
     }
@@ -94,33 +100,39 @@ bool ft8_encode_tones(char const * ft8encode_bin, char const * msg,
   return true;
 }
 
+bool ft8_encode_tones(char const * ft8encode_bin, char const * msg,
+                      int tones_out[FT8_NSYM], char * msgsent_out, size_t msgsent_sz,
+                      char * err_out, size_t err_sz)
+{
+  return encode_tones_impl(ft8encode_bin, false, msg, tones_out, FT8_NSYM, 7,
+                           msgsent_out, msgsent_sz, err_out, err_sz);
+}
+
+bool ft4_encode_tones(char const * ft8encode_bin, char const * msg,
+                      int tones_out[FT4_NSYM], char * msgsent_out, size_t msgsent_sz,
+                      char * err_out, size_t err_sz)
+{
+  return encode_tones_impl(ft8encode_bin, true, msg, tones_out, FT4_NSYM, 3,
+                           msgsent_out, msgsent_sz, err_out, err_sz);
+}
+
 /* Matches lib/ft2/gfsk_pulse.f90 and lib/ft8/gen_ft8wave.f90 (bt=2.0, hmod=1.0). */
 bool ft8_gen_gfsk(int const tones[FT8_NSYM], double f0_hz, double amp, int16_t * out_pcm)
 {
   if (!tones || !out_pcm) return false;
 
-  int const nsym = FT8_NSYM;
-  int const nsps = FT8_NSPS;
-  int const nwave = FT8_NWAVE;
-  int const pulse_len = 3 * nsps;
-  int const dphi_len = (nsym + 2) * nsps;
+  int const nsym = FT8_NSYM, nsps = FT8_NSPS, nwave = FT8_NWAVE;
+  int const pulse_len = 3 * nsps, dphi_len = (nsym + 2) * nsps;
 
   float * pulse = (float *)malloc((size_t)pulse_len * sizeof(float));
   float * dphi = (float *)calloc((size_t)dphi_len, sizeof(float));
-  if (!pulse || !dphi) {
-    free(pulse);
-    free(dphi);
-    return false;
-  }
+  if (!pulse || !dphi) { free(pulse); free(dphi); return false; }
 
-  double const bt = 2.0;
-  double const c = M_PI * sqrt(2.0 / log(2.0));
-  double const twopi = 2.0 * M_PI;
+  double const bt = 2.0, c = M_PI * sqrt(2.0 / log(2.0)), twopi = 2.0 * M_PI;
   double const dphi_peak = twopi / (double)nsps;
   double const dphi_carrier = twopi * f0_hz / (double)FT8_FS;
 
   for (int i = 0; i < pulse_len; ++i) {
-    /* Fortran i=1..3*nsps -> tt = (i - 1.5*nsps)/nsps */
     double tt = ((double)(i + 1) - 1.5 * (double)nsps) / (double)nsps;
     pulse[i] = (float)(0.5 * (erf(c * bt * (tt + 0.5)) - erf(c * bt * (tt - 0.5))));
   }
@@ -128,20 +140,13 @@ bool ft8_gen_gfsk(int const tones[FT8_NSYM], double f0_hz, double amp, int16_t *
   for (int j = 0; j < nsym; ++j) {
     int ib = j * nsps;
     float scale = (float)(dphi_peak * (double)tones[j]);
-    for (int k = 0; k < pulse_len; ++k) {
-      dphi[ib + k] += scale * pulse[k];
-    }
+    for (int k = 0; k < pulse_len; ++k) dphi[ib + k] += scale * pulse[k];
   }
 
-  /* Dummy symbols at start and end matching first and last tones */
   float s0 = (float)(dphi_peak * (double)tones[0]);
-  for (int k = 0; k < 2 * nsps; ++k) {
-    dphi[k] += s0 * pulse[nsps + k];
-  }
+  for (int k = 0; k < 2 * nsps; ++k) dphi[k] += s0 * pulse[nsps + k];
   float slast = (float)(dphi_peak * (double)tones[nsym - 1]);
-  for (int k = 0; k < 2 * nsps; ++k) {
-    dphi[nsym * nsps + k] += slast * pulse[k];
-  }
+  for (int k = 0; k < 2 * nsps; ++k) dphi[nsym * nsps + k] += slast * pulse[k];
 
   int const nramp = nsps / 8; /* 960 samples = 20 ms */
   double phi = 0.0;
@@ -149,18 +154,64 @@ bool ft8_gen_gfsk(int const tones[FT8_NSYM], double f0_hz, double amp, int16_t *
 
   for (int k = 0; k < nwave; ++k) {
     double env = 1.0;
-    if (k < nramp) {
-      env = 0.5 * (1.0 - cos(M_PI * (double)k / (double)nramp));
-    } else if (k >= nwave - nramp) {
-      int r = k - (nwave - nramp);
-      env = 0.5 * (1.0 + cos(M_PI * (double)r / (double)nramp));
+    if (k < nramp) env = 0.5 * (1.0 - cos(M_PI * (double)k / (double)nramp));
+    else if (k >= nwave - nramp) env = 0.5 * (1.0 + cos(M_PI * (double)(k - (nwave - nramp)) / (double)nramp));
+    double sample = sin(phi) * env * gain;
+    if (sample > 32767.0) sample = 32767.0;
+    if (sample < -32768.0) sample = -32768.0;
+    out_pcm[k] = (int16_t)lrint(sample);
+    phi += (double)dphi[nsps + k] + dphi_carrier;
+    if (phi >= twopi) phi = fmod(phi, twopi);
+  }
+
+  free(pulse);
+  free(dphi);
+  return true;
+}
+
+/* Matches lib/ft4/gen_ft4wave.f90 (bt=1.0, hmod=1.0, nsym=103, nwave=(103+2)*2304=241920). */
+bool ft4_gen_gfsk(int const tones[FT4_NSYM], double f0_hz, double amp, int16_t * out_pcm)
+{
+  if (!tones || !out_pcm) return false;
+
+  int const nsym = FT4_NSYM, nsps = FT4_NSPS, nwave = FT4_NWAVE;
+  int const pulse_len = 3 * nsps;
+
+  float * pulse = (float *)malloc((size_t)pulse_len * sizeof(float));
+  float * dphi = (float *)calloc((size_t)nwave, sizeof(float));
+  if (!pulse || !dphi) { free(pulse); free(dphi); return false; }
+
+  double const bt = 1.0, c = M_PI * sqrt(2.0 / log(2.0)), twopi = 2.0 * M_PI;
+  double const dphi_peak = twopi / (double)nsps;
+  double const dphi_carrier = twopi * f0_hz / (double)FT8_FS;
+
+  for (int i = 0; i < pulse_len; ++i) {
+    double tt = ((double)(i + 1) - 1.5 * (double)nsps) / (double)nsps;
+    pulse[i] = (float)(0.5 * (erf(c * bt * (tt + 0.5)) - erf(c * bt * (tt - 0.5))));
+  }
+
+  for (int j = 0; j < nsym; ++j) {
+    int ib = j * nsps;
+    float scale = (float)(dphi_peak * (double)tones[j]);
+    for (int k = 0; k < pulse_len; ++k) dphi[ib + k] += scale * pulse[k];
+  }
+
+  double phi = 0.0;
+  double const gain = 32767.0 * ((amp > 0.0 && amp <= 1.0) ? amp : 0.9);
+  int const k_end_ramp = (nsym + 1) * nsps;
+
+  for (int k = 0; k < nwave; ++k) {
+    double env = 1.0;
+    if (k < nsps) {
+      env = 0.5 * (1.0 - cos(M_PI * (double)k / (double)nsps));
+    } else if (k >= k_end_ramp) {
+      env = 0.5 * (1.0 + cos(M_PI * (double)(k - k_end_ramp) / (double)nsps));
     }
     double sample = sin(phi) * env * gain;
     if (sample > 32767.0) sample = 32767.0;
     if (sample < -32768.0) sample = -32768.0;
     out_pcm[k] = (int16_t)lrint(sample);
-
-    phi += (double)dphi[nsps + k] + dphi_carrier;
+    phi += (double)dphi[k] + dphi_carrier;
     if (phi >= twopi) phi = fmod(phi, twopi);
   }
 

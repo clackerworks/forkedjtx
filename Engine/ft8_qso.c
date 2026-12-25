@@ -590,7 +590,8 @@ bool ft8_adif_append(char const * data_dir, ft8_qso_log_t const * e)
   snprintf(freq_str, sizeof(freq_str), "%.6f", (double)e->freq_hz / 1.0e6);
   fprintf(f, "<call:%zu>%s ", strlen(e->dx_call), e->dx_call);
   if (e->dx_grid[0]) fprintf(f, "<gridsquare:%zu>%s ", strlen(e->dx_grid), e->dx_grid);
-  fprintf(f, "<mode:3>FT8 ");
+  char const * m = e->mode[0] ? e->mode : "FT8";
+  fprintf(f, "<mode:%zu>%s ", strlen(m), m);
   fprintf(f, "<rst_sent:%zu>%s <rst_rcvd:%zu>%s ",
           strlen(e->rpt_sent), e->rpt_sent, strlen(e->rpt_rcvd), e->rpt_rcvd);
   fprintf(f, "<qso_date:%zu>%s <time_on:%zu>%s ",

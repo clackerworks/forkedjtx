@@ -291,7 +291,7 @@
   <!-- FT8 Call / Answer QSO Sequencer Panel -->
   <div class="qso-panel" id="qsoPanel">
     <div class="qso-row">
-      <span style="font-weight:700; color:var(--accent)">FT8 QSO</span>
+      <span style="font-weight:700; color:var(--accent)">FT8/FT4 QSO</span>
       <span id="qsoStatePill" class="pill">IDLE</span>
       <label>DX: <span id="qsoDxCall" class="qso-dx">--</span></label>
       <label>Grid: <span id="qsoDxGrid" style="font-family:var(--mono); color:var(--text)">--</span></label>
@@ -701,7 +701,7 @@
     const isWspr = state.mode === "WSPR";
     $("modeSel").value = state.mode;
     $("wsprBadge").style.display = isWspr ? "inline-flex" : "none";
-    $("qsoPanel").style.display = (state.mode === "FT8") ? "flex" : "none";
+    $("qsoPanel").style.display = (state.mode === "FT8" || state.mode === "FT4") ? "flex" : "none";
     $("wsprTxPanel").style.display = isWspr ? "flex" : "none";
     $("wsprStatsPill").style.display = isWspr ? "inline-flex" : "none";
     $("cqOnlyWrap").style.display = isWspr ? "none" : "inline-flex";
@@ -801,12 +801,12 @@
     dxCall = dxCall.replace(/[<>]/g, "").toUpperCase();
     if (!dxCall || dxCall === "..." || baseCall(dxCall) === baseCall(state.myCall)) return null;
     const sec = parseInt(String(d.utc || "00").slice(-2), 10) || 0;
-    const decodedEven = (sec % 30) < 15;
+    const decodedEven = (state.mode === "FT4") ? ((sec % 15) < 7) : ((sec % 30) < 15);
     return { dxCall, dxGrid: dxGrid.toUpperCase(), txEven: !decodedEven };
   }
 
   function answerDecode(d) {
-    if (state.mode !== "FT8") return;
+    if (state.mode !== "FT8" && state.mode !== "FT4") return;
     const info = parseDecodeForAnswer(d);
     if (!info) return;
     state.rxFreqHz = d.freq_hz;

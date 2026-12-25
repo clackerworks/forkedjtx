@@ -175,6 +175,7 @@ typedef struct {
   ft8_qso_t qso;
   int16_t * tx_pcm;
   atomic_size_t tx_pcm_pos;
+  atomic_size_t tx_pcm_len;
   atomic_bool tx_pcm_active;
   atomic_bool tx_sched_stop;
   bool tx_sched_started;

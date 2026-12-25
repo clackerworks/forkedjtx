@@ -25,6 +25,7 @@ typedef struct {
   char my_grid[16];
   char date_utc[36]; /* YYYYMMDD */
   char time_utc[36]; /* HHMMSS */
+  char mode[16];      /* FT8 or FT4 */
 } ft8_qso_log_t;
 
 typedef struct {

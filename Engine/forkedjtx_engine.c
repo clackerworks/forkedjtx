@@ -134,8 +134,8 @@ static void emit_qso_logged(forkedjtx_engine_t * e, ft8_qso_log_t const * entry)
   mkdir_p(e->data_dir);
   ft8_adif_append(e->data_dir, entry);
   char msg[192];
-  snprintf(msg, sizeof(msg), "Logged FT8 QSO: %s (%s) sent=%s rcvd=%s",
-           entry->dx_call, entry->dx_grid[0] ? entry->dx_grid : "-",
+  snprintf(msg, sizeof(msg), "Logged %s QSO: %s (%s) sent=%s rcvd=%s",
+           entry->mode[0] ? entry->mode : "FT8", entry->dx_call, entry->dx_grid[0] ? entry->dx_grid : "-",
            entry->rpt_sent, entry->rpt_rcvd);
   emit_status(e, msg);
   EMIT_CB(e, on_qso_logged, entry);
@@ -466,7 +466,7 @@ static void populate_params(forkedjtx_engine_t * e, dec_params_t * p, int ihsym,
   p->dttol = 3.0f;
   p->n2pass = 2;
   p->nranera = 6;
-  p->b_even_seq = (nutc % 10) == 0;
+  p->b_even_seq = ((seq_start_ms / period_ms) % 2LL) == 0LL;
   p->yymmdd = -1;
 
   char dt_str[32];
@@ -642,7 +642,7 @@ static void on_jt9_stdout(void * ctx, char const * line)
   pthread_mutex_unlock(&e->cb_mu);
   if (cbs.on_decode) cbs.on_decode(cbs.ctx, &msg);
 
-  if (strcmp(msg.mode, "FT8") == 0) {
+  if (strcmp(msg.mode, "FT8") == 0 || strcmp(msg.mode, "FT4") == 0) {
     bool should_log = false;
     ft8_qso_log_t log_entry;
     ft8_qso_t snap;
@@ -655,7 +655,10 @@ static void on_jt9_stdout(void * ctx, char const * line)
     if (changed && prev_st == QSO_CALLING_CQ && msg.freq_hz >= 200 && msg.freq_hz <= 3000) {
       atomic_store(&e->rx_freq_hz, msg.freq_hz);
     }
-    if (should_log) emit_qso_logged(e, &log_entry);
+    if (should_log) {
+      snprintf(log_entry.mode, sizeof(log_entry.mode), "%s", msg.mode);
+      emit_qso_logged(e, &log_entry);
+    }
     if (changed) emit_qso_state(e, &snap);
   }
 }
@@ -998,10 +1001,11 @@ static size_t ft8_pcm_pull(void * ctx, int16_t * out, size_t frames)
 {
   forkedjtx_engine_t * e = (forkedjtx_engine_t *)ctx;
   size_t pos = atomic_load(&e->tx_pcm_pos);
-  if (!e->tx_pcm || pos >= FT8_NWAVE) {
+  size_t len = atomic_load(&e->tx_pcm_len);
+  if (!e->tx_pcm || pos >= len) {
     return 0; /* signal natural EOF so sound_out drains ALSA buffer cleanly */
   }
-  size_t avail = FT8_NWAVE - pos;
+  size_t avail = len - pos;
   size_t take = (frames < avail) ? frames : avail;
   memcpy(out, e->tx_pcm + pos, take * sizeof(int16_t));
   atomic_store(&e->tx_pcm_pos, pos + take);
@@ -1071,6 +1075,8 @@ static void * tx_scheduler_main(void * arg)
           } else {
             pthread_mutex_lock(&e->state_mu);
             freq_hz_t dial = e->dial_freq_hz;
+            char cur_mode[16];
+            snprintf(cur_mode, sizeof(cur_mode), "%s", e->mode_name);
             pthread_mutex_unlock(&e->state_mu);
 
             bool should_log = false, wd = false;
@@ -1081,7 +1087,10 @@ static void * tx_scheduler_main(void * arg)
             snap = e->qso;
             pthread_mutex_unlock(&e->qso_mu);
 
-            if (should_log) emit_qso_logged(e, &log_entry);
+            if (should_log) {
+              snprintf(log_entry.mode, sizeof(log_entry.mode), "%s", cur_mode);
+              emit_qso_logged(e, &log_entry);
+            }
             if (wd) emit_status(e, "TX watchdog reached max cycles: TX halted");
             if (changed) emit_qso_state(e, &snap);
           }
@@ -1091,20 +1100,22 @@ static void * tx_scheduler_main(void * arg)
       continue;
     }
 
-    /* 2. Trigger next armed FT8 (15 s) or WSPR (120 s @ :01 s) TX slot */
+    /* 2. Trigger next armed FT8 (15 s), FT4 (7.5 s), or WSPR (120 s @ :01 s) TX slot */
     if (atomic_load(&e->running) && !atomic_load(&e->transmitting)) {
       pthread_mutex_lock(&e->state_mu);
-      bool is_ft8 = (strcmp(e->mode_name, "FT8") == 0);
+      bool is_ft8  = (strcmp(e->mode_name, "FT8") == 0);
+      bool is_ft4  = (strcmp(e->mode_name, "FT4") == 0);
       bool is_wspr = (strcmp(e->mode_name, "WSPR") == 0);
       pthread_mutex_unlock(&e->state_mu);
 
-      if (is_ft8) {
+      if (is_ft8 || is_ft4) {
+        int64_t period_ms = is_ft4 ? 7500LL : 15000LL;
         int64_t now_ms = now_utc_ms();
-        int64_t slot = now_ms / 15000LL;
-        int ms_in_slot = (int)(now_ms % 15000LL);
+        int64_t slot = now_ms / period_ms;
+        int ms_in_slot = (int)(now_ms % period_ms);
         bool is_even = ((slot % 2LL) == 0LL);
 
-        if (slot != last_tx_slot && ms_in_slot <= 1200) {
+        if (slot != last_tx_slot && ms_in_slot <= (is_ft4 ? 700 : 1200)) {
           char msg[96] = "";
           bool armed = false;
           pthread_mutex_lock(&e->qso_mu);
@@ -1128,9 +1139,22 @@ static void * tx_scheduler_main(void * arg)
               continue;
             }
 
-            int tones[FT8_NSYM];
+            if (!e->tx_pcm) {
+              e->tx_pcm = (int16_t *)malloc(FT8_NWAVE * sizeof(int16_t));
+            }
+            int tx_hz = atomic_load(&e->tx_freq_hz);
             char msgsent[64] = "", err[256] = "";
-            if (!ft8_encode_tones(enc_bin, msg, tones, msgsent, sizeof(msgsent), err, sizeof(err))) {
+            bool enc_ok = false, gen_ok = false;
+            if (is_ft4) {
+              int tones4[FT4_NSYM];
+              enc_ok = ft4_encode_tones(enc_bin, msg, tones4, msgsent, sizeof(msgsent), err, sizeof(err));
+              if (enc_ok) gen_ok = e->tx_pcm && ft4_gen_gfsk(tones4, (double)tx_hz, 0.90, e->tx_pcm);
+            } else {
+              int tones8[FT8_NSYM];
+              enc_ok = ft8_encode_tones(enc_bin, msg, tones8, msgsent, sizeof(msgsent), err, sizeof(err));
+              if (enc_ok) gen_ok = e->tx_pcm && ft8_gen_gfsk(tones8, (double)tx_hz, 0.90, e->tx_pcm);
+            }
+            if (!enc_ok) {
               emit_error(e, err);
               pthread_mutex_lock(&e->qso_mu);
               e->qso.tx_enabled = false;
@@ -1140,23 +1164,19 @@ static void * tx_scheduler_main(void * arg)
               usleep(40000);
               continue;
             }
-
-            if (!e->tx_pcm) {
-              e->tx_pcm = (int16_t *)malloc(FT8_NWAVE * sizeof(int16_t));
-            }
-            int tx_hz = atomic_load(&e->tx_freq_hz);
-            if (!e->tx_pcm || !ft8_gen_gfsk(tones, (double)tx_hz, 0.90, e->tx_pcm)) {
-              emit_error(e, "Failed to generate FT8 GFSK waveform");
+            if (!gen_ok) {
+              emit_error(e, "Failed to generate GFSK waveform");
               usleep(40000);
               continue;
             }
 
             atomic_store(&e->tx_pcm_pos, 0);
+            atomic_store(&e->tx_pcm_len, is_ft4 ? (size_t)FT4_NWAVE : (size_t)FT8_NWAVE);
             if (!start_tx_pcm(e, ft8_pcm_pull, false)) break;
 
             char sbuf[160];
-            snprintf(sbuf, sizeof(sbuf), "TX FT8 [%s]: %s @ %d Hz",
-                     is_even ? "EVEN" : "ODD", msgsent, tx_hz);
+            snprintf(sbuf, sizeof(sbuf), "TX %s [%s]: %s @ %d Hz",
+                     is_ft4 ? "FT4" : "FT8", is_even ? "EVEN" : "ODD", msgsent, tx_hz);
             emit_status(e, sbuf);
           }
         }
@@ -1264,6 +1284,7 @@ void engine_init(forkedjtx_engine_t * e, engine_config_t * cfg)
   e->last_wspr_tx_slot = -1;
   atomic_init(&e->tx_is_wspr, false);
   atomic_init(&e->tx_pcm_pos, 0);
+  atomic_init(&e->tx_pcm_len, 0);
   atomic_init(&e->tx_pcm_active, false);
   atomic_init(&e->tx_sched_stop, false);
 
