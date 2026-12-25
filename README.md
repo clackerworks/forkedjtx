@@ -50,12 +50,15 @@ echo "freq 14074000" | socat - UNIX-CONNECT:/tmp/forkedjtxd.sock
 echo "mode WSPR" | socat - UNIX-CONNECT:/tmp/forkedjtxd.sock
 printf "watch\n" | socat - UNIX-CONNECT:/tmp/forkedjtxd.sock
 
-# 2b. Or via the minimal CLI wrapper:
+# 2b. Local text-based UI (TUI) directly over the UNIX socket (no web bridge/browser):
+python3 tools/forkedjtx_tui.py --socket /tmp/forkedjtxd.sock
+
+# 2c. Or via the minimal CLI wrapper:
 python3 tools/forkedjtx_ctl.py status
 python3 tools/forkedjtx_ctl.py freq 14074000
 python3 tools/forkedjtx_ctl.py watch
 
-# 2c. Optional: start the Python Web UI + WebSocket bridge when you want a browser UI:
+# 2d. Optional: start the Python Web UI + WebSocket bridge when you want a browser UI:
 python3 web/ws_bridge.py --bind 127.0.0.1 --port 7373 --socket /tmp/forkedjtxd.sock
 # Then tunnel from your desktop and open http://127.0.0.1:7373/
 ssh -L 7373:127.0.0.1:7373 <user>@<host>
