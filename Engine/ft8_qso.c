@@ -183,6 +183,19 @@ static void fill_log_entry(ft8_qso_t const * q, uint64_t dial_freq_hz, ft8_qso_l
            t.tm_hour, t.tm_min, t.tm_sec);
 }
 
+static void finish_and_log(ft8_qso_t * q, uint64_t dial_freq_hz, bool * should_log, ft8_qso_log_t * log_out)
+{
+  if (!q->qso_logged_this_contact && q->dx_call[0]) {
+    q->qso_logged_this_contact = true;
+    ++q->logged_count;
+    if (should_log) *should_log = true;
+    if (log_out) fill_log_entry(q, dial_freq_hz, log_out);
+  }
+  q->state = QSO_IDLE;
+  q->tx_enabled = false;
+  q->tx_cycles = 0;
+}
+
 void ft8_qso_init(ft8_qso_t * q, char const * my_call, char const * my_grid)
 {
   memset(q, 0, sizeof(*q));
@@ -478,14 +491,7 @@ bool ft8_qso_on_decode(ft8_qso_t * q, char const * decoded_msg, int snr,
       return true;
     }
     if (is_73) {
-      if (!q->qso_logged_this_contact && q->dx_call[0]) {
-        q->qso_logged_this_contact = true;
-        ++q->logged_count;
-        if (should_log) *should_log = true;
-        if (log_out) fill_log_entry(q, dial_freq_hz, log_out);
-      }
-      q->state = QSO_IDLE;
-      q->tx_enabled = false;
+      finish_and_log(q, dial_freq_hz, should_log, log_out);
       return true;
     }
     return false;
@@ -501,14 +507,7 @@ bool ft8_qso_on_decode(ft8_qso_t * q, char const * decoded_msg, int snr,
       return true;
     }
     if (is_73) {
-      if (!q->qso_logged_this_contact && q->dx_call[0]) {
-        q->qso_logged_this_contact = true;
-        ++q->logged_count;
-        if (should_log) *should_log = true;
-        if (log_out) fill_log_entry(q, dial_freq_hz, log_out);
-      }
-      q->state = QSO_IDLE;
-      q->tx_enabled = false;
+      finish_and_log(q, dial_freq_hz, should_log, log_out);
       return true;
     }
     return false;
@@ -529,14 +528,7 @@ bool ft8_qso_on_decode(ft8_qso_t * q, char const * decoded_msg, int snr,
 
   if (q->state == QSO_RR73) {
     if (is_73 || is_rr73) {
-      if (!q->qso_logged_this_contact && q->dx_call[0]) {
-        q->qso_logged_this_contact = true;
-        ++q->logged_count;
-        if (should_log) *should_log = true;
-        if (log_out) fill_log_entry(q, dial_freq_hz, log_out);
-      }
-      q->state = QSO_IDLE;
-      q->tx_enabled = false;
+      finish_and_log(q, dial_freq_hz, should_log, log_out);
       return true;
     }
   }
@@ -555,15 +547,7 @@ bool ft8_qso_on_tx_done(ft8_qso_t * q, uint64_t dial_freq_hz,
   /* Final message transmitted (73): log QSO and disarm TX cleanly.
    * RRR (QSO_RR73) keeps repeating until DX replies with 73 or TX watchdog trips. */
   if (q->state == QSO_SENT73) {
-    if (!q->qso_logged_this_contact && q->dx_call[0]) {
-      q->qso_logged_this_contact = true;
-      ++q->logged_count;
-      if (should_log) *should_log = true;
-      if (log_out) fill_log_entry(q, dial_freq_hz, log_out);
-    }
-    q->tx_enabled = false;
-    q->state = QSO_IDLE;
-    q->tx_cycles = 0;
+    finish_and_log(q, dial_freq_hz, should_log, log_out);
     return true;
   }
 

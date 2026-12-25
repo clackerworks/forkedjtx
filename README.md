@@ -28,7 +28,7 @@ Initially fixed by isolating `RIG->state` access in a `_TIME_BITS=64` C compatib
 ## Building
 
 ```bash
-# Build all 6 binaries into build/ (forkedjtxd, forkedjtx-rx, forkedjtx-rig-probe, jt9, wsprd, ft8encode)
+# Build all 4 binaries into build/ (forkedjtxd, jt9, wsprd, ft8encode)
 make -j1
 
 # Fast engine-only rebuild (no gfortran needed):

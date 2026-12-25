@@ -116,29 +116,18 @@ void decoded_msg_to_tsv(decoded_msg_t const * m, char * out, size_t out_sz)
 }
 
 /* --- Callback helpers --- */
-static void emit_status(forkedjtx_engine_t * e, char const * msg)
-{
-  pthread_mutex_lock(&e->cb_mu);
-  engine_callbacks_t cbs = e->cbs;
-  pthread_mutex_unlock(&e->cb_mu);
-  if (cbs.on_status) cbs.on_status(cbs.ctx, msg);
-}
+#define EMIT_CB(e, field, ...) do { \
+  pthread_mutex_lock(&(e)->cb_mu); \
+  engine_callbacks_t _cbs = (e)->cbs; \
+  pthread_mutex_unlock(&(e)->cb_mu); \
+  if (_cbs.field) _cbs.field(_cbs.ctx, __VA_ARGS__); \
+} while (0)
 
-static void emit_error(forkedjtx_engine_t * e, char const * err)
-{
-  pthread_mutex_lock(&e->cb_mu);
-  engine_callbacks_t cbs = e->cbs;
-  pthread_mutex_unlock(&e->cb_mu);
-  if (cbs.on_error) cbs.on_error(cbs.ctx, err);
-}
-
-static void emit_qso_state(forkedjtx_engine_t * e, ft8_qso_t const * snap)
-{
-  pthread_mutex_lock(&e->cb_mu);
-  engine_callbacks_t cbs = e->cbs;
-  pthread_mutex_unlock(&e->cb_mu);
-  if (cbs.on_qso_state) cbs.on_qso_state(cbs.ctx, snap);
-}
+static void emit_status(forkedjtx_engine_t * e, char const * msg)                { EMIT_CB(e, on_status, msg); }
+static void emit_error(forkedjtx_engine_t * e, char const * err)                 { EMIT_CB(e, on_error, err); }
+static void emit_qso_state(forkedjtx_engine_t * e, ft8_qso_t const * snap)       { EMIT_CB(e, on_qso_state, snap); }
+static void emit_wspr_tx_state(forkedjtx_engine_t * e, wspr_tx_state_t const *w) { EMIT_CB(e, on_wspr_tx_state, w); }
+static void emit_tx_state(forkedjtx_engine_t * e, bool tx)                       { EMIT_CB(e, on_tx_state, tx); }
 
 static void emit_qso_logged(forkedjtx_engine_t * e, ft8_qso_log_t const * entry)
 {
@@ -149,26 +138,7 @@ static void emit_qso_logged(forkedjtx_engine_t * e, ft8_qso_log_t const * entry)
            entry->dx_call, entry->dx_grid[0] ? entry->dx_grid : "-",
            entry->rpt_sent, entry->rpt_rcvd);
   emit_status(e, msg);
-  pthread_mutex_lock(&e->cb_mu);
-  engine_callbacks_t cbs = e->cbs;
-  pthread_mutex_unlock(&e->cb_mu);
-  if (cbs.on_qso_logged) cbs.on_qso_logged(cbs.ctx, entry);
-}
-
-static void emit_wspr_tx_state(forkedjtx_engine_t * e, wspr_tx_state_t const * wspr)
-{
-  pthread_mutex_lock(&e->cb_mu);
-  engine_callbacks_t cbs = e->cbs;
-  pthread_mutex_unlock(&e->cb_mu);
-  if (cbs.on_wspr_tx_state) cbs.on_wspr_tx_state(cbs.ctx, wspr);
-}
-
-static void emit_tx_state(forkedjtx_engine_t * e, bool tx)
-{
-  pthread_mutex_lock(&e->cb_mu);
-  engine_callbacks_t cbs = e->cbs;
-  pthread_mutex_unlock(&e->cb_mu);
-  if (cbs.on_tx_state) cbs.on_tx_state(cbs.ctx, tx);
+  EMIT_CB(e, on_qso_logged, entry);
 }
 
 /* --- Child subprocess helper (fork/execvp/pipe + reader thread) --- */
@@ -1044,6 +1014,29 @@ static size_t wspr_pcm_pull(void * ctx, int16_t * out, size_t frames)
   return wspr_mod_pull(&e->wspr_mod, out, frames);
 }
 
+static bool start_tx_pcm(forkedjtx_engine_t * e, soundout_pull_cb pull_cb, bool is_wspr)
+{
+  sound_in_suspend(&e->sound_in);
+  if (e->use_rig) rig_ctrl_set_ptt(&e->rig, true);
+  int delay_ms = (e->config && e->config->tx_delay > 0.0)
+      ? (int)lrint(e->config->tx_delay * 1000.0) : 200;
+  if (delay_ms > 1000) delay_ms = 1000;
+  if (delay_ms > 0) usleep((useconds_t)delay_ms * 1000u);
+
+  if (atomic_load(&e->tx_sched_stop) || !atomic_load(&e->running)) {
+    if (e->use_rig) rig_ctrl_set_ptt(&e->rig, false);
+    sound_in_resume(&e->sound_in);
+    return false;
+  }
+
+  atomic_store(&e->tx_is_wspr, is_wspr);
+  atomic_store(&e->tx_pcm_active, true);
+  atomic_store(&e->transmitting, true);
+  sound_out_start(&e->sound_out, pull_cb, e);
+  emit_tx_state(e, true);
+  return true;
+}
+
 static void * tx_scheduler_main(void * arg)
 {
   forkedjtx_engine_t * e = (forkedjtx_engine_t *)arg;
@@ -1158,24 +1151,8 @@ static void * tx_scheduler_main(void * arg)
               continue;
             }
 
-            sound_in_suspend(&e->sound_in);
-            if (e->use_rig) rig_ctrl_set_ptt(&e->rig, true);
-            int delay_ms = (e->config && e->config->tx_delay > 0.0)
-                ? (int)lrint(e->config->tx_delay * 1000.0) : 200;
-            if (delay_ms > 1000) delay_ms = 1000;
-            if (delay_ms > 0) usleep((useconds_t)delay_ms * 1000u);
-
-            if (atomic_load(&e->tx_sched_stop) || !atomic_load(&e->running)) {
-              if (e->use_rig) rig_ctrl_set_ptt(&e->rig, false);
-              sound_in_resume(&e->sound_in);
-              break;
-            }
-
             atomic_store(&e->tx_pcm_pos, 0);
-            atomic_store(&e->tx_pcm_active, true);
-            atomic_store(&e->transmitting, true);
-            sound_out_start(&e->sound_out, ft8_pcm_pull, e);
-            emit_tx_state(e, true);
+            if (!start_tx_pcm(e, ft8_pcm_pull, false)) break;
 
             char sbuf[160];
             snprintf(sbuf, sizeof(sbuf), "TX FT8 [%s]: %s @ %d Hz",
@@ -1240,25 +1217,8 @@ static void * tx_scheduler_main(void * arg)
               continue;
             }
 
-            sound_in_suspend(&e->sound_in);
-            if (e->use_rig) rig_ctrl_set_ptt(&e->rig, true);
-            int delay_ms = (e->config && e->config->tx_delay > 0.0)
-                ? (int)lrint(e->config->tx_delay * 1000.0) : 200;
-            if (delay_ms > 1000) delay_ms = 1000;
-            if (delay_ms > 0) usleep((useconds_t)delay_ms * 1000u);
-
-            if (atomic_load(&e->tx_sched_stop) || !atomic_load(&e->running)) {
-              if (e->use_rig) rig_ctrl_set_ptt(&e->rig, false);
-              sound_in_resume(&e->sound_in);
-              break;
-            }
-
             wspr_mod_start(&e->wspr_mod, syms, (double)tx_hz, 0.90);
-            atomic_store(&e->tx_is_wspr, true);
-            atomic_store(&e->tx_pcm_active, true);
-            atomic_store(&e->transmitting, true);
-            sound_out_start(&e->sound_out, wspr_pcm_pull, e);
-            emit_tx_state(e, true);
+            if (!start_tx_pcm(e, wspr_pcm_pull, true)) break;
             emit_wspr_tx_state(e, &wsnap);
 
             char sbuf[160];
@@ -1596,10 +1556,7 @@ void engine_start_tune(forkedjtx_engine_t * e, double audio_hz)
   sound_out_start(&e->sound_out, tone_gen_pull, &e->tone_gen);
   atomic_store(&e->transmitting, true);
 
-  pthread_mutex_lock(&e->cb_mu);
-  engine_callbacks_t cbs = e->cbs;
-  pthread_mutex_unlock(&e->cb_mu);
-  if (cbs.on_tx_state) cbs.on_tx_state(cbs.ctx, true);
+  emit_tx_state(e, true);
 }
 
 void engine_stop_tune(forkedjtx_engine_t * e)
@@ -1608,10 +1565,7 @@ void engine_stop_tune(forkedjtx_engine_t * e)
   sound_out_stop(&e->sound_out);
   if (e->use_rig) rig_ctrl_set_ptt(&e->rig, false);
 
-  pthread_mutex_lock(&e->cb_mu);
-  engine_callbacks_t cbs = e->cbs;
-  pthread_mutex_unlock(&e->cb_mu);
-  if (cbs.on_tx_state) cbs.on_tx_state(cbs.ctx, false);
+  emit_tx_state(e, false);
 }
 
 void engine_get_status(forkedjtx_engine_t * e, engine_status_t * out)

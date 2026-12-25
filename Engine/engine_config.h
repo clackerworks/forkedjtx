@@ -15,7 +15,6 @@ typedef enum { DATA_BITS_DEFAULT = 0, DATA_BITS_7 = 7, DATA_BITS_8 = 8 } data_bi
 typedef enum { STOP_BITS_DEFAULT = 0, STOP_BITS_1 = 1, STOP_BITS_2 = 2 } stop_bits_t;
 typedef enum { HANDSHAKE_DEFAULT = 0, HANDSHAKE_NONE, HANDSHAKE_XONXOFF, HANDSHAKE_HARDWARE } handshake_t;
 typedef enum { PTT_VOX = 0, PTT_CAT, PTT_DTR, PTT_RTS } ptt_method_t;
-typedef enum { TX_AUDIO_FRONT = 0, TX_AUDIO_REAR } tx_audio_src_t;
 typedef enum { SPLIT_NONE = 0, SPLIT_RIG, SPLIT_FAKEIT } split_mode_t;
 typedef enum { DATA_MODE_NONE = 0, DATA_MODE_USB, DATA_MODE_DATA } data_mode_t;
 typedef enum {
@@ -28,18 +27,14 @@ typedef struct {
   char rig_name[128];
   char serial_port[128];
   char network_port[128];
-  char usb_port[128];
   int baud;
   data_bits_t data_bits;
   stop_bits_t stop_bits;
   handshake_t handshake;
-  bool force_dtr;
-  bool dtr_high;
-  bool force_rts;
-  bool rts_high;
+  bool force_dtr, dtr_high;
+  bool force_rts, rts_high;
   ptt_method_t ptt_type;
   char ptt_port[128];
-  tx_audio_src_t audio_source;
   split_mode_t split_mode;
   int poll_interval;
 } rig_params_t;
@@ -66,9 +61,6 @@ typedef struct {
   audio_channel_t audio_out_channel;
   int32_t rx_bandwidth;
   double tx_delay;
-  bool psk_reporter;
-  double cal_intercept;
-  double cal_slope_ppm;
   int wspr_power_dbm;
   int wspr_tx_pct;
   int wspr_tx_freq_hz;
@@ -89,9 +81,6 @@ void engine_config_save(engine_config_t * cfg);
 char const * engine_config_resolve_in(engine_config_t const * cfg);
 char const * engine_config_resolve_out(engine_config_t const * cfg);
 void engine_config_list_audio(bool capture, audio_dev_list_t * out);
-
-freq_hz_t engine_config_apply_cal(engine_config_t const * cfg, freq_hz_t f);
-freq_hz_t engine_config_remove_cal(engine_config_t const * cfg, freq_hz_t f);
 
 size_t engine_config_to_kv(engine_config_t const * cfg, char sep, char * out, size_t out_sz);
 bool engine_config_set_kv(engine_config_t * cfg, char const * key, char const * val);

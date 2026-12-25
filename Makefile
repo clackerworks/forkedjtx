@@ -374,7 +374,7 @@ WSJT_FOBJS = $(patsubst %.f,$(OBJDIR)/%.o,$(patsubst %.f90,$(OBJDIR)/%.o,$(WSJT_
 WSJT_COBJS = $(WSJT_CSRCS:%.c=$(OBJDIR)/%.c.o) $(WSJT_CRC_SRCS:%.c=$(OBJDIR)/%.c.o)
 JT9_OBJS   = $(OBJDIR)/lib/jt9.o $(OBJDIR)/lib/jt9a.o $(OBJDIR)/lib/shmem.c.o
 
-ENGINE_BINS  = $(BUILDDIR)/forkedjtxd $(BUILDDIR)/forkedjtx-rx $(BUILDDIR)/forkedjtx-rig-probe
+ENGINE_BINS  = $(BUILDDIR)/forkedjtxd
 DECODER_BINS = $(BUILDDIR)/wsprd $(BUILDDIR)/jt9 $(BUILDDIR)/ft8encode
 
 .PHONY: all engine decoders clean install uninstall
@@ -403,12 +403,6 @@ $(ENGINE_LIB): $(ENGINE_OBJS)
 
 $(BUILDDIR)/forkedjtxd: $(OBJDIR)/Engine/daemon_server.c.o $(OBJDIR)/Engine/forkedjtxd.c.o $(ENGINE_LIB)
 	$(CC) $(OBJDIR)/Engine/daemon_server.c.o $(OBJDIR)/Engine/forkedjtxd.c.o $(ENGINE_LIBS) -o $@
-
-$(BUILDDIR)/forkedjtx-rx: $(OBJDIR)/Engine/forkedjtx_rx.c.o $(ENGINE_LIB)
-	$(CC) $(OBJDIR)/Engine/forkedjtx_rx.c.o $(ENGINE_LIBS) -o $@
-
-$(BUILDDIR)/forkedjtx-rig-probe: $(OBJDIR)/Engine/forkedjtx_rig_probe.c.o $(ENGINE_LIB)
-	$(CC) $(OBJDIR)/Engine/forkedjtx_rig_probe.c.o $(ENGINE_LIBS) -o $@
 
 # --- wsprd ---
 $(OBJDIR)/wsprd/%.o: %.c
@@ -467,7 +461,7 @@ install: all
 	install -m 755 $(ENGINE_BINS) $(DECODER_BINS) $(DESTDIR)$(PREFIX)/bin
 
 uninstall:
-	for b in forkedjtxd forkedjtx-rx forkedjtx-rig-probe wsprd jt9 ft8encode; do \
+	for b in forkedjtxd wsprd jt9 ft8encode; do \
 		rm -f $(DESTDIR)$(PREFIX)/bin/$$b; \
 	done
 

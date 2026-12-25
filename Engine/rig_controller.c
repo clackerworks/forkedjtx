@@ -210,45 +210,37 @@ static bool kw_set_freq(rig_backend_t * b, freq_hz_t hz)
   return kw_write(b, cmd);
 }
 
+static struct { rig_mode_t mode; char kw; char const * name; } const kRigModes[] = {
+  { RIG_MODE_LSB,    '1', "LSB" },    { RIG_MODE_USB,    '2', "USB" },
+  { RIG_MODE_CW,     '3', "CW" },     { RIG_MODE_FM,     '4', "FM" },
+  { RIG_MODE_AM,     '5', "AM" },     { RIG_MODE_FSK,    '6', "RTTY" },
+  { RIG_MODE_CWR,    '7', "CWR" },    { RIG_MODE_FSKR,   '9', "RTTYR" },
+  { RIG_MODE_DIG_U,  '2', "PKTUSB" }, { RIG_MODE_DIG_L,  '6', "PKTLSB" },
+  { RIG_MODE_DIG_FM, '4', "PKTFM" }
+};
+
 static bool kw_get_mode(rig_backend_t * b, rig_mode_t * mode)
 {
   char resp[64];
   if (!kw_query(b, "MD;", resp, sizeof(resp), 300)) return false;
   char const * p = strstr(resp, "MD");
   if (!p || !p[2]) return false;
-  switch (p[2]) {
-  case '1': *mode = RIG_MODE_LSB; break;
-  case '2': *mode = RIG_MODE_USB; break;
-  case '3': *mode = RIG_MODE_CW; break;
-  case '4': *mode = RIG_MODE_FM; break;
-  case '5': *mode = RIG_MODE_AM; break;
-  case '6': *mode = RIG_MODE_FSK; break;
-  case '7': *mode = RIG_MODE_CWR; break;
-  case '9': *mode = RIG_MODE_FSKR; break;
-  default:  *mode = RIG_MODE_UNK; break;
+  *mode = RIG_MODE_UNK;
+  for (size_t i = 0; i < sizeof(kRigModes) / sizeof(kRigModes[0]); ++i) {
+    if (kRigModes[i].kw == p[2]) { *mode = kRigModes[i].mode; break; }
   }
   return true;
 }
 
 static bool kw_set_mode(rig_backend_t * b, rig_mode_t mode)
 {
-  char code = '2';
-  switch (mode) {
-  case RIG_MODE_LSB: code = '1'; break;
-  case RIG_MODE_USB:
-  case RIG_MODE_DIG_U: code = '2'; break;
-  case RIG_MODE_CW: code = '3'; break;
-  case RIG_MODE_FM:
-  case RIG_MODE_DIG_FM: code = '4'; break;
-  case RIG_MODE_AM: code = '5'; break;
-  case RIG_MODE_FSK:
-  case RIG_MODE_DIG_L: code = '6'; break;
-  case RIG_MODE_CWR: code = '7'; break;
-  case RIG_MODE_FSKR: code = '9'; break;
-  default: return true;
+  for (size_t i = 0; i < sizeof(kRigModes) / sizeof(kRigModes[0]); ++i) {
+    if (kRigModes[i].mode == mode) {
+      char cmd[8] = { 'M', 'D', kRigModes[i].kw, ';', '\0' };
+      return kw_write(b, cmd);
+    }
   }
-  char cmd[8] = { 'M', 'D', code, ';', '\0' };
-  return kw_write(b, cmd);
+  return true;
 }
 
 static bool kw_set_ptt(rig_backend_t * b, bool on)
@@ -417,35 +409,23 @@ static bool rigctld_get_mode(rig_backend_t * b, rig_mode_t * mode)
   int got = 0;
   if (!rigctld_cmd(b, "m\n", 2, lines, &got) || got < 1) return false;
   char * m = str_trim_inplace(lines[0]);
-  if (strcasecmp(m, "USB") == 0) *mode = RIG_MODE_USB;
-  else if (strcasecmp(m, "LSB") == 0) *mode = RIG_MODE_LSB;
-  else if (strcasecmp(m, "PKTUSB") == 0) *mode = RIG_MODE_DIG_U;
-  else if (strcasecmp(m, "PKTLSB") == 0) *mode = RIG_MODE_DIG_L;
-  else if (strcasecmp(m, "CW") == 0) *mode = RIG_MODE_CW;
-  else if (strcasecmp(m, "CWR") == 0) *mode = RIG_MODE_CWR;
-  else if (strcasecmp(m, "AM") == 0) *mode = RIG_MODE_AM;
-  else if (strcasecmp(m, "FM") == 0) *mode = RIG_MODE_FM;
-  else *mode = RIG_MODE_UNK;
+  *mode = RIG_MODE_UNK;
+  for (size_t i = 0; i < sizeof(kRigModes) / sizeof(kRigModes[0]); ++i) {
+    if (strcasecmp(m, kRigModes[i].name) == 0) { *mode = kRigModes[i].mode; break; }
+  }
   return true;
 }
 
 static bool rigctld_set_mode(rig_backend_t * b, rig_mode_t mode)
 {
-  char const * m = "USB";
-  switch (mode) {
-  case RIG_MODE_LSB: m = "LSB"; break;
-  case RIG_MODE_USB: m = "USB"; break;
-  case RIG_MODE_DIG_U: m = "PKTUSB"; break;
-  case RIG_MODE_DIG_L: m = "PKTLSB"; break;
-  case RIG_MODE_CW: m = "CW"; break;
-  case RIG_MODE_CWR: m = "CWR"; break;
-  case RIG_MODE_AM: m = "AM"; break;
-  case RIG_MODE_FM: m = "FM"; break;
-  default: return true;
+  for (size_t i = 0; i < sizeof(kRigModes) / sizeof(kRigModes[0]); ++i) {
+    if (kRigModes[i].mode == mode) {
+      char req[64], lines[2][128];
+      snprintf(req, sizeof(req), "M %s 0\n", kRigModes[i].name);
+      return rigctld_cmd(b, req, 1, lines, NULL) && strncmp(lines[0], "RPRT 0", 6) == 0;
+    }
   }
-  char req[64], lines[2][128];
-  snprintf(req, sizeof(req), "M %s 0\n", m);
-  return rigctld_cmd(b, req, 1, lines, NULL) && strncmp(lines[0], "RPRT 0", 6) == 0;
+  return true;
 }
 
 static bool rigctld_get_ptt(rig_backend_t * b, bool * on)
@@ -570,9 +550,6 @@ static void select_backend(rig_backend_t * b, rig_params_t const * p)
 static void emit_update(rig_controller_t * rc, rig_state_t const * st)
 {
   rig_state_t reported = *st;
-  if (rc->config && reported.frequency > 0) {
-    reported.frequency = engine_config_remove_cal(rc->config, reported.frequency);
-  }
   pthread_mutex_lock(&rc->state_mu);
   rc->cached_state = *st;
   pthread_mutex_unlock(&rc->state_mu);
@@ -823,8 +800,7 @@ static void push_cmd(rig_controller_t * rc, rig_cmd_t cmd)
 
 void rig_ctrl_set_freq(rig_controller_t * rc, freq_hz_t hz)
 {
-  freq_hz_t cal = rc->config ? engine_config_apply_cal(rc->config, hz) : hz;
-  rig_cmd_t c = { .kind = RIG_CMD_SET_FREQ, .freq = cal };
+  rig_cmd_t c = { .kind = RIG_CMD_SET_FREQ, .freq = hz };
   push_cmd(rc, c);
 }
 
