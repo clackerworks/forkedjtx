@@ -21,7 +21,7 @@ Initially fixed by isolating `RIG->state` access in a `_TIME_BITS=64` C compatib
 - **Build dependencies:** `make`, `gcc` (C11), `gfortran` (for `jt9`/`wsprd`), `libasound2-dev`, `libfftw3-dev`.
 - **Compile-time defaults:** `config.def.h` (copied to `config.h` on build), overridable at runtime via `~/.config/forkedjtx/forkedjtx.conf` (or `-c <file>`) and CLI flags.
 - **Native POSIX `RigController`:** Built-in `termios` Kenwood/TS-480 serial CAT (QRP Labs QDX/QMX/QCX, Kenwood, Elecraft, uSDX), native `rigctld` TCP client (`host:4532`) for any other rig, direct `ioctl(TIOCMSET)` DTR/RTS PTT, and None/VOX mode.
-- **Native DSP, Decoders & FT8 TX Sequencer:** Direct ALSA capture/playback, `fftw3f` 512-bin waterfall, POSIX `shm_open`/`mmap`/`flock` shared memory to `jt9` (FT8/FT4), `wsprd` (WSPR-2), pure-C11 48 kHz FT8 GFSK modulator (`ft8_tx.c`) + `ft8encode`, 15 s UTC slot scheduler, Tx1-Tx6 auto-sequencing state machine (`ft8_qso.c`, with compound callsign `<...>` support), and ADIF logging (`~/.local/share/forkedjtx/forkedjtx_log.adi`).
+- **Native DSP, Decoders & FT8 TX Sequencer:** Direct ALSA capture/playback, `fftw3f` 512-bin waterfall, POSIX `shm_open`/`mmap`/`flock` shared memory to `jt9` (FT8/FT4), `wsprd` (WSPR-2), pure-C11 48 kHz FT8 GFSK modulator (`ft8_tx.c`) + `ft8encode`, 15 s UTC slot scheduler, Tx1-Tx6 auto-sequencing state machine (`ft8_qso.c`, with compound callsign `<...>` support), and ADIF logging (`~/.local/share/forkedjtx/forkedjtx_log.adi`), plus a pure-C11 streaming WSPR-2 beacon transmitter (`wspr_tx.c`: Type 1/2/3 encoding with automatic compound-callsign prefix normalization, 2-minute UTC `:01 s` scheduling, configurable power dBm, TX %, and TX Next).
 - **Plain-text UNIX socket (`/tmp/forkedjtxd.sock`, `0600`):** Line-oriented commands & tab-separated events controllable directly with `socat`, `nc -U`, or `tools/forkedjtx_ctl.py`.
 - **Optional Web UI (`web/ws_bridge.py` + `web/index.html`):** Zero-dependency Python 3 stdlib `asyncio` HTTP + RFC 6455 WebSocket bridge translating plain-text UNIX lines to the offline HTML5 Canvas waterfall + FT8/FT4/WSPR console + FT8 Call/Answer QSO panel (double-click any decode to answer on the opposite UTC slot, Call CQ, Enable TX, Hold TX Hz, clickable Tx1-Tx6 messages) (`7373`).
 
@@ -63,9 +63,9 @@ ssh -L 7373:127.0.0.1:7373 <user>@<host>
 
 ## Plain-Text UNIX Protocol
 
-- **Commands (newline-terminated):** `ping`, `status`, `config`, `set <key> <value>`, `save`, `decodes [limit]`, `start`, `stop`, `mode <FT8|FT4|WSPR>`, `depth <1..3>`, `rxfreq <rx_hz> [tx_hz]`, `freq <hz>`, `ptt <0|1>`, `tune <0|1> [audio_hz]`, `qso <status|cq|call|enable|slot|autoseq|hold|tx|msg|clear>`, `halt`, `spectrum <0|1>`, `events <0|1>`, `watch`, `help`, `quit`.
+- **Commands (newline-terminated):** `ping`, `status`, `config`, `set <key> <value>`, `save`, `decodes [limit]`, `start`, `stop`, `mode <FT8|FT4|WSPR>`, `depth <1..3>`, `rxfreq <rx_hz> [tx_hz]`, `freq <hz>`, `ptt <0|1>`, `tune <0|1> [audio_hz]`, `qso <status|cq|call|enable|slot|autoseq|hold|tx|msg|clear>`, `wspr <status|enable|next|pct|power|freq>`, `halt`, `spectrum <0|1>`, `events <0|1>`, `watch`, `help`, `quit`.
 - **Responses:** `ok ...` or `err <message>` (plus multi-line `decode\t...` ending with `end` for `decodes`).
-- **Async events (when `events on` / `watch`):** tab-separated `event\trig\t...`, `event\trx_level\t<db>`, `event\tdecode\t...`, `event\tdecode_finished\t<n>`, `event\tmode\t...`, `event\ttx\t<0|1>`, `event\tqso\t...`, `event\tqso_logged\t...`, `event\tstatus\t...`, `event\terror\t...`, and `event\tspectrum\t<df>\t<min>\t<max>\t<b64>` (when `spectrum on`).
+- **Async events (when `events on` / `watch`):** tab-separated `event\trig\t...`, `event\trx_level\t<db>`, `event\tdecode\t...`, `event\tdecode_finished\t<n>`, `event\tmode\t...`, `event\ttx\t<0|1>`, `event\tqso\t...`, `event\tqso_logged\t...`, `event\twspr_tx\t...`, `event\tstatus\t...`, `event\terror\t...`, and `event\tspectrum\t<df>\t<min>\t<max>\t<b64>` (when `spectrum on`).
 
 ## License & Attribution
 

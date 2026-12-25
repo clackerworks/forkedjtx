@@ -318,6 +318,54 @@
     </div>
   </div>
 
+  <!-- WSPR-2 Beacon TX Panel (shown in WSPR mode) -->
+  <div class="qso-panel" id="wsprTxPanel" style="display:none">
+    <div class="qso-row">
+      <span style="font-weight:700; color:#79c0ff">WSPR TX</span>
+      <span id="wsprTxStatePill" class="pill">IDLE</span>
+      <label>Next: <span id="wsprNextMsg" class="qso-dx" style="color:#d2f8fb">--</span></label>
+      <label>Last: <span id="wsprLastMsg" style="font-family:var(--mono); color:var(--muted)">--</span></label>
+      <span id="wsprTxCountPill" class="pill ok">0 TX</span>
+      <span class="spacer"></span>
+      <label>Pwr:
+        <select id="wsprPowerSel" title="WSPR reported power (dBm)">
+          <option value="0">0 dBm (1 mW)</option>
+          <option value="3">3 dBm (2 mW)</option>
+          <option value="7">7 dBm (5 mW)</option>
+          <option value="10">10 dBm (10 mW)</option>
+          <option value="13">13 dBm (20 mW)</option>
+          <option value="17">17 dBm (50 mW)</option>
+          <option value="20">20 dBm (100 mW)</option>
+          <option value="23">23 dBm (200 mW)</option>
+          <option value="27">27 dBm (0.5 W)</option>
+          <option value="30">30 dBm (1 W)</option>
+          <option value="33">33 dBm (2 W)</option>
+          <option value="37" selected>37 dBm (5 W)</option>
+          <option value="40">40 dBm (10 W)</option>
+          <option value="43">43 dBm (20 W)</option>
+          <option value="47">47 dBm (50 W)</option>
+          <option value="50">50 dBm (100 W)</option>
+        </select>
+      </label>
+      <label>TX %:
+        <select id="wsprPctSel" title="WSPR transmit percentage">
+          <option value="0">0% (RX only)</option>
+          <option value="10">10%</option>
+          <option value="20" selected>20%</option>
+          <option value="25">25%</option>
+          <option value="33">33%</option>
+          <option value="50">50%</option>
+          <option value="100">100%</option>
+        </select>
+      </label>
+      <label>TX Hz:
+        <input id="wsprFreqInput" type="number" min="1400" max="1600" value="1500" style="width:68px" title="WSPR TX audio offset (1400-1600 Hz)" />
+      </label>
+      <button id="wsprTxNextBtn" class="qso-btn-cq" title="Transmit once on the next even UTC minute (:01 s)">TX Next</button>
+      <button id="wsprArmBtn" class="qso-btn-arm" title="Arm periodic WSPR-2 beaconing">Enable TX</button>
+    </div>
+  </div>
+
   <!-- Collapsible Engine Status Log -->
   <div class="log-drawer" id="logDrawer">
     <div class="log-toggle" id="logToggle">
@@ -380,6 +428,7 @@
       dx_call: "", dx_grid: "", rpt_sent: "-10", rpt_rcvd: "",
       active_msg: "", tx_msgs: ["", "", "", "", "", ""],
     },
+    wsprTx: { tx_enabled: false, tx_next: false, tx_pct: 20, power_dbm: 37, tx_freq_hz: 1500, tx_count: 0, is_compound: false, wspr_call: "", next_msg: "--", last_msg: "" },
   };
 
   function detectBandLabel(hz) {
@@ -653,6 +702,7 @@
     $("modeSel").value = state.mode;
     $("wsprBadge").style.display = isWspr ? "inline-flex" : "none";
     $("qsoPanel").style.display = (state.mode === "FT8") ? "flex" : "none";
+    $("wsprTxPanel").style.display = isWspr ? "flex" : "none";
     $("wsprStatsPill").style.display = isWspr ? "inline-flex" : "none";
     $("cqOnlyWrap").style.display = isWspr ? "none" : "inline-flex";
 
@@ -799,6 +849,41 @@
       btn.classList.toggle("armed", cur.active_tx === idx && !!cur.tx_enabled);
     });
     updateRigUi();
+  }
+
+  function renderWsprTxUi(w) {
+    if (w) state.wsprTx = w;
+    const cur = state.wsprTx;
+    const sp = $("wsprTxStatePill");
+    if (state.transmitting && state.mode === "WSPR") {
+      sp.textContent = "TX ACTIVE";
+      sp.className = "pill tx";
+    } else if (cur.tx_next) {
+      sp.textContent = "TX NEXT";
+      sp.className = "pill warn";
+    } else if (cur.tx_enabled) {
+      sp.textContent = `ARMED (${cur.tx_pct}%)`;
+      sp.className = "pill warn";
+    } else {
+      sp.textContent = "IDLE";
+      sp.className = "pill";
+    }
+    $("wsprNextMsg").textContent = cur.next_msg || "--";
+    $("wsprLastMsg").textContent = cur.last_msg || "--";
+    $("wsprTxCountPill").textContent = `${cur.tx_count || 0} TX`;
+    $("wsprPowerSel").value = String(cur.power_dbm ?? 37);
+    $("wsprPctSel").value = String(cur.tx_pct ?? 20);
+    if (document.activeElement !== $("wsprFreqInput")) {
+      $("wsprFreqInput").value = String(cur.tx_freq_hz ?? 1500);
+    }
+    const arm = $("wsprArmBtn");
+    arm.textContent = cur.tx_enabled ? "TX Enabled" : "Enable TX";
+    arm.classList.toggle("armed", !!cur.tx_enabled);
+    const nxt = $("wsprTxNextBtn");
+    nxt.textContent = cur.tx_next ? "Cancel Next" : "TX Next";
+    nxt.classList.toggle("qso-btn-arm", !!cur.tx_next);
+    nxt.classList.toggle("armed", !!cur.tx_next);
+    nxt.classList.toggle("qso-btn-cq", !cur.tx_next);
   }
 
   function makeFtRow(d, addSep) {
@@ -987,6 +1072,8 @@
         if (cfg && cfg.my_callsign) state.myCall = cfg.my_callsign;
         const q = await rpc("qso.get");
         if (q) renderQsoUi(q);
+        const wt = await rpc("wspr.get");
+        if (wt) renderWsprTxUi(wt);
 
         const hist = await rpc("get_decodes", { limit: 200 });
         if (hist && Array.isArray(hist.decodes)) {
@@ -1045,10 +1132,13 @@
       } else if (m === "event.tx_state") {
         state.transmitting = !!p.transmitting;
         updateRigUi();
+        renderWsprTxUi();
       } else if (m === "event.status") {
         appendLog(p.message || "");
       } else if (m === "event.qso_state") {
         renderQsoUi(p);
+      } else if (m === "event.wspr_tx") {
+        renderWsprTxUi(p);
       } else if (m === "event.qso_logged") {
         appendLog(`QSO LOGGED: ${p.dx_call} (${p.dx_grid || "-"}) sent=${p.rpt_sent} rcvd=${p.rpt_rcvd}`);
       } else if (m === "event.error") {
@@ -1124,6 +1214,30 @@
   });
   $("qsoClearBtn").addEventListener("click", () => {
     rpc("qso.clear").then(renderQsoUi).catch(e => appendLog(`qso.clear: ${e}`, true));
+  });
+
+  // WSPR TX panel handlers
+  $("wsprPowerSel").addEventListener("change", () => {
+    rpc("wspr.set", { power_dbm: Number($("wsprPowerSel").value) })
+      .then(renderWsprTxUi).catch(e => appendLog(`wspr.set: ${e}`, true));
+  });
+  $("wsprPctSel").addEventListener("change", () => {
+    rpc("wspr.set", { tx_pct: Number($("wsprPctSel").value) })
+      .then(renderWsprTxUi).catch(e => appendLog(`wspr.set: ${e}`, true));
+  });
+  $("wsprFreqInput").addEventListener("change", () => {
+    let hz = Math.max(1400, Math.min(1600, Math.round(Number($("wsprFreqInput").value) || 1500)));
+    $("wsprFreqInput").value = String(hz);
+    rpc("wspr.set", { tx_freq_hz: hz })
+      .then(renderWsprTxUi).catch(e => appendLog(`wspr.set: ${e}`, true));
+  });
+  $("wsprTxNextBtn").addEventListener("click", () => {
+    rpc("wspr.set", { tx_next: !state.wsprTx.tx_next })
+      .then(renderWsprTxUi).catch(e => appendLog(`wspr.set: ${e}`, true));
+  });
+  $("wsprArmBtn").addEventListener("click", () => {
+    rpc("wspr.set", { tx_enabled: !state.wsprTx.tx_enabled })
+      .then(renderWsprTxUi).catch(e => appendLog(`wspr.set: ${e}`, true));
   });
   $("qsoSlotSel").addEventListener("change", () => {
     rpc("qso.set_options", { tx_even: $("qsoSlotSel").value === "even" }).then(renderQsoUi).catch(() => {});

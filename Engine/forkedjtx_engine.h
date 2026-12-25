@@ -18,6 +18,7 @@
 #include "Engine/rig_controller.h"
 #include "Engine/tone_gen.h"
 #include "Engine/ft8_qso.h"
+#include "Engine/wspr_tx.h"
 #include "Engine/ft8_tx.h"
 
 struct fftwf_plan_s;
@@ -75,6 +76,7 @@ typedef struct {
   void (*on_error)(void * ctx, char const * err);
   void (*on_qso_state)(void * ctx, ft8_qso_t const * qso);
   void (*on_qso_logged)(void * ctx, ft8_qso_log_t const * entry);
+  void (*on_wspr_tx_state)(void * ctx, wspr_tx_state_t const * wspr);
 } engine_callbacks_t;
 
 typedef void (*child_line_cb)(void * ctx, char const * line);
@@ -151,6 +153,10 @@ typedef struct {
   char wspr_active_wav[320];
   freq_hz_t wspr_decode_dial_hz;
   int wspr_decodes_in_cycle;
+  int64_t last_wspr_tx_slot;
+  wspr_tx_state_t wspr_tx;
+  wspr_mod_t wspr_mod;
+  atomic_bool tx_is_wspr;
 
   /* Recent decodes ring */
   pthread_mutex_t recent_mu;
@@ -212,6 +218,14 @@ void engine_qso_set_options(forkedjtx_engine_t * e, int auto_seq, int tx_even, i
 void engine_qso_select_tx(forkedjtx_engine_t * e, int tx_idx);
 void engine_qso_set_msg(forkedjtx_engine_t * e, char const * msg);
 void engine_qso_clear(forkedjtx_engine_t * e);
+
+void engine_wspr_get(forkedjtx_engine_t * e, wspr_tx_state_t * out);
+void engine_wspr_set_enable(forkedjtx_engine_t * e, bool enable);
+void engine_wspr_set_tx_next(forkedjtx_engine_t * e, bool enable);
+void engine_wspr_set_pct(forkedjtx_engine_t * e, int pct);
+void engine_wspr_set_power(forkedjtx_engine_t * e, int dbm);
+void engine_wspr_set_freq(forkedjtx_engine_t * e, int hz);
+void engine_refresh_station(forkedjtx_engine_t * e);
 
 void engine_get_status(forkedjtx_engine_t * e, engine_status_t * out);
 size_t engine_get_recent_decodes(forkedjtx_engine_t * e, int limit, decoded_msg_t * out, size_t max_out);

@@ -147,6 +147,22 @@ def parse_decode_fields(fields) -> dict:
 
 
 
+def parse_wspr_kv(tokens) -> dict:
+    kv = parse_kv(tokens)
+    return {
+        "tx_enabled": kv.get("tx_enabled") == "1",
+        "tx_next": kv.get("tx_next") == "1",
+        "tx_pct": int(kv.get("tx_pct", "20")),
+        "power_dbm": int(kv.get("power_dbm", "37")),
+        "tx_freq_hz": int(kv.get("tx_freq_hz", "1500")),
+        "tx_count": int(kv.get("tx_count", "0")),
+        "is_compound": kv.get("is_compound") == "1",
+        "wspr_call": kv.get("wspr_call", ""),
+        "next_msg": kv.get("next_msg", ""),
+        "last_msg": kv.get("last_msg", ""),
+    }
+
+
 def parse_qso_kv(tokens) -> dict:
     kv = parse_kv(tokens)
     return {
@@ -390,6 +406,20 @@ class BridgeServer:
                             cmds.append((f"qso msg {msg}", rid, "qso.get", None))
                         elif m == "qso.clear":
                             cmds.append(("qso clear", rid, "qso.get", None))
+                        elif m == "wspr.get":
+                            cmds.append(("wspr status", rid, "wspr.get", None))
+                        elif m == "wspr.set":
+                            if "tx_enabled" in p:
+                                cmds.append((f"wspr enable {1 if p['tx_enabled'] else 0}", None, "_init", None))
+                            if "tx_next" in p:
+                                cmds.append((f"wspr next {1 if p['tx_next'] else 0}", None, "_init", None))
+                            if "tx_pct" in p:
+                                cmds.append((f"wspr pct {int(p['tx_pct'])}", None, "_init", None))
+                            if "power_dbm" in p:
+                                cmds.append((f"wspr power {int(p['power_dbm'])}", None, "_init", None))
+                            if "tx_freq_hz" in p:
+                                cmds.append((f"wspr freq {int(p['tx_freq_hz'])}", None, "_init", None))
+                            cmds.append(("wspr status", rid, "wspr.get", None))
                         else:
                             send_ws_json({"jsonrpc": "2.0", "id": rid,
                                           "error": {"code": -32601, "message": f"Unknown method: {m}"}})
@@ -470,6 +500,9 @@ class BridgeServer:
                                 "rpt_sent": parts[4], "rpt_rcvd": parts[5],
                                 "freq_hz": int(parts[6]), "date_utc": parts[7], "time_utc": parts[8],
                             }})
+                        elif kind == "wspr_tx":
+                            send_ws_json({"jsonrpc": "2.0", "method": "event.wspr_tx",
+                                          "params": parse_wspr_kv(parts[2:])})
                         await ws_writer.drain()
                         continue
 
@@ -531,6 +564,8 @@ class BridgeServer:
                         res = {"subscribed": extra}
                     elif m == "qso.get":
                         res = parse_qso_kv(line.split("\t")[1:])
+                    elif m == "wspr.get":
+                        res = parse_wspr_kv(line.split("\t")[1:])
 
                     send_ws_json({"jsonrpc": "2.0", "id": rid, "result": res})
                     await ws_writer.drain()

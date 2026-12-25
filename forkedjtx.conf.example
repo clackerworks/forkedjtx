@@ -39,3 +39,8 @@ tx_delay=0.2
 psk_reporter=false
 cal_intercept=0
 cal_slope_ppm=0
+
+[wspr]
+power_dbm=37
+tx_pct=20
+tx_freq_hz=1500

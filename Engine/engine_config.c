@@ -189,6 +189,9 @@ void engine_config_init(engine_config_t * cfg, char const * ini_path)
   cfg->audio_out_channel = AUDIO_CH_MONO;
   cfg->rx_bandwidth = 2500;
   cfg->tx_delay = 0.2;
+  cfg->wspr_power_dbm = 37;
+  cfg->wspr_tx_pct = 20;
+  cfg->wspr_tx_freq_hz = 1500;
 }
 
 void engine_config_destroy(engine_config_t * cfg)
@@ -240,6 +243,10 @@ void engine_config_load(engine_config_t * cfg)
   cfg->psk_reporter = ini_get_bool(&cfg->ini, "dsp", "psk_reporter", false);
   cfg->cal_intercept = ini_get_double(&cfg->ini, "dsp", "cal_intercept", 0.0);
   cfg->cal_slope_ppm = ini_get_double(&cfg->ini, "dsp", "cal_slope_ppm", 0.0);
+
+  cfg->wspr_power_dbm = ini_get_int(&cfg->ini, "wspr", "power_dbm", 37);
+  cfg->wspr_tx_pct = ini_get_int(&cfg->ini, "wspr", "tx_pct", 20);
+  cfg->wspr_tx_freq_hz = ini_get_int(&cfg->ini, "wspr", "tx_freq_hz", 1500);
 }
 
 void engine_config_save(engine_config_t * cfg)
@@ -278,6 +285,10 @@ void engine_config_save(engine_config_t * cfg)
   ini_set_bool(&cfg->ini, "dsp", "psk_reporter", cfg->psk_reporter);
   ini_set_double(&cfg->ini, "dsp", "cal_intercept", cfg->cal_intercept);
   ini_set_double(&cfg->ini, "dsp", "cal_slope_ppm", cfg->cal_slope_ppm);
+
+  ini_set_int(&cfg->ini, "wspr", "power_dbm", cfg->wspr_power_dbm);
+  ini_set_int(&cfg->ini, "wspr", "tx_pct", cfg->wspr_tx_pct);
+  ini_set_int(&cfg->ini, "wspr", "tx_freq_hz", cfg->wspr_tx_freq_hz);
 
   ini_save(&cfg->ini, cfg->ini_path);
 }

@@ -69,6 +69,9 @@ typedef struct {
   bool psk_reporter;
   double cal_intercept;
   double cal_slope_ppm;
+  int wspr_power_dbm;
+  int wspr_tx_pct;
+  int wspr_tx_freq_hz;
 } engine_config_t;
 
 #define MAX_AUDIO_DEVS 64

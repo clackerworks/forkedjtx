@@ -11,6 +11,7 @@ ENGINE_CSRCS = \
 	Engine/rig_controller.c \
 	Engine/ft8_tx.c \
 	Engine/ft8_qso.c \
+	Engine/wspr_tx.c \
 	Engine/forkedjtx_engine.c \
 	Engine/fil4_compat.c \
 	Audio/soundin.c \

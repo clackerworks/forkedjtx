@@ -155,6 +155,14 @@ static void emit_qso_logged(forkedjtx_engine_t * e, ft8_qso_log_t const * entry)
   if (cbs.on_qso_logged) cbs.on_qso_logged(cbs.ctx, entry);
 }
 
+static void emit_wspr_tx_state(forkedjtx_engine_t * e, wspr_tx_state_t const * wspr)
+{
+  pthread_mutex_lock(&e->cb_mu);
+  engine_callbacks_t cbs = e->cbs;
+  pthread_mutex_unlock(&e->cb_mu);
+  if (cbs.on_wspr_tx_state) cbs.on_wspr_tx_state(cbs.ctx, wspr);
+}
+
 static void emit_tx_state(forkedjtx_engine_t * e, bool tx)
 {
   pthread_mutex_lock(&e->cb_mu);
@@ -967,7 +975,10 @@ static void on_detector_frames(void * ctx, int64_t kin64)
       int64_t slot = now_utc_ms() / 120000LL;
       bool fire = false;
       pthread_mutex_lock(&e->wspr_mu);
-      if (slot != e->last_wspr_slot) { e->last_wspr_slot = slot; fire = true; }
+      if (slot != e->last_wspr_slot) {
+        e->last_wspr_slot = slot;
+        if (slot != e->last_wspr_tx_slot) fire = true;
+      }
       pthread_mutex_unlock(&e->wspr_mu);
       if (fire) trigger_wspr_decode(e, kin);
     }
@@ -1023,47 +1034,71 @@ static size_t ft8_pcm_pull(void * ctx, int16_t * out, size_t frames)
   return take;
 }
 
+static size_t wspr_pcm_pull(void * ctx, int16_t * out, size_t frames)
+{
+  forkedjtx_engine_t * e = (forkedjtx_engine_t *)ctx;
+  return wspr_mod_pull(&e->wspr_mod, out, frames);
+}
+
 static void * tx_scheduler_main(void * arg)
 {
   forkedjtx_engine_t * e = (forkedjtx_engine_t *)arg;
   int64_t last_tx_slot = -1;
+  int64_t last_wspr_eval_slot = -1;
+  uint32_t rng = (uint32_t)(now_utc_ms() ^ (int64_t)getpid());
 
   while (!atomic_load(&e->tx_sched_stop)) {
-    /* 1. Monitor active FT8 TX frame completion */
+    /* 1. Monitor active FT8 / WSPR TX frame completion */
     if (atomic_load(&e->tx_pcm_active)) {
       if (!sound_out_is_running(&e->sound_out)) {
         if (atomic_exchange(&e->tx_pcm_active, false)) {
+          bool was_wspr = atomic_exchange(&e->tx_is_wspr, false);
           sound_out_stop(&e->sound_out);
           if (e->use_rig) rig_ctrl_set_ptt(&e->rig, false);
           sound_in_resume(&e->sound_in);
           atomic_store(&e->transmitting, false);
           emit_tx_state(e, false);
 
-          pthread_mutex_lock(&e->state_mu);
-          freq_hz_t dial = e->dial_freq_hz;
-          pthread_mutex_unlock(&e->state_mu);
+          if (was_wspr) {
+            wspr_tx_state_t wsnap;
+            pthread_mutex_lock(&e->wspr_mu);
+            ++e->wspr_tx.tx_count;
+            if (e->wspr_tx.is_compound && strlen(e->wspr_tx.my_grid) >= 4) {
+              e->wspr_tx.send_type3 = !e->wspr_tx.send_type3;
+            }
+            wspr_tx_refresh_preview(&e->wspr_tx);
+            wsnap = e->wspr_tx;
+            pthread_mutex_unlock(&e->wspr_mu);
+            emit_wspr_tx_state(e, &wsnap);
+            emit_status(e, "WSPR TX complete");
+          } else {
+            pthread_mutex_lock(&e->state_mu);
+            freq_hz_t dial = e->dial_freq_hz;
+            pthread_mutex_unlock(&e->state_mu);
 
-          bool should_log = false, wd = false;
-          ft8_qso_log_t log_entry;
-          ft8_qso_t snap;
-          pthread_mutex_lock(&e->qso_mu);
-          bool changed = ft8_qso_on_tx_done(&e->qso, dial, &should_log, &log_entry, &wd);
-          snap = e->qso;
-          pthread_mutex_unlock(&e->qso_mu);
+            bool should_log = false, wd = false;
+            ft8_qso_log_t log_entry;
+            ft8_qso_t snap;
+            pthread_mutex_lock(&e->qso_mu);
+            bool changed = ft8_qso_on_tx_done(&e->qso, dial, &should_log, &log_entry, &wd);
+            snap = e->qso;
+            pthread_mutex_unlock(&e->qso_mu);
 
-          if (should_log) emit_qso_logged(e, &log_entry);
-          if (wd) emit_status(e, "TX watchdog reached max cycles: TX halted");
-          if (changed) emit_qso_state(e, &snap);
+            if (should_log) emit_qso_logged(e, &log_entry);
+            if (wd) emit_status(e, "TX watchdog reached max cycles: TX halted");
+            if (changed) emit_qso_state(e, &snap);
+          }
         }
       }
       usleep(40000);
       continue;
     }
 
-    /* 2. Trigger next armed FT8 slot on UTC 15 s boundary */
+    /* 2. Trigger next armed FT8 (15 s) or WSPR (120 s @ :01 s) TX slot */
     if (atomic_load(&e->running) && !atomic_load(&e->transmitting)) {
       pthread_mutex_lock(&e->state_mu);
       bool is_ft8 = (strcmp(e->mode_name, "FT8") == 0);
+      bool is_wspr = (strcmp(e->mode_name, "WSPR") == 0);
       pthread_mutex_unlock(&e->state_mu);
 
       if (is_ft8) {
@@ -1144,6 +1179,89 @@ static void * tx_scheduler_main(void * arg)
             emit_status(e, sbuf);
           }
         }
+      } else if (is_wspr) {
+        int64_t now_ms = now_utc_ms();
+        int64_t slot = now_ms / 120000LL;
+        int ms_in_slot = (int)(now_ms % 120000LL);
+
+        /* WSPR-2 starts at +1.0 s past even UTC minute */
+        if (slot != last_wspr_eval_slot && ms_in_slot >= 1000 && ms_in_slot <= 2500) {
+          last_wspr_eval_slot = slot;
+          bool do_tx = false;
+          char msg[48] = "";
+          int tx_hz = 1500;
+          wspr_tx_state_t wsnap;
+
+          pthread_mutex_lock(&e->wspr_mu);
+          if (e->wspr_tx.tx_next) {
+            do_tx = true;
+            e->wspr_tx.tx_next = false;
+            ++e->wspr_tx.consec_tx;
+          } else if (e->wspr_tx.tx_enabled && e->wspr_tx.tx_pct > 0) {
+            if (e->wspr_tx.tx_pct >= 100) {
+              do_tx = true;
+            } else if (e->wspr_tx.tx_pct <= 50 && e->wspr_tx.consec_tx >= 2) {
+              do_tx = false;
+            } else {
+              rng = rng * 1664525U + 1013904223U;
+              do_tx = ((int)((rng >> 16) % 100U) < e->wspr_tx.tx_pct);
+            }
+            if (do_tx) ++e->wspr_tx.consec_tx;
+            else e->wspr_tx.consec_tx = 0;
+          } else {
+            e->wspr_tx.consec_tx = 0;
+          }
+          if (do_tx) {
+            wspr_tx_refresh_preview(&e->wspr_tx);
+            snprintf(msg, sizeof(msg), "%s", e->wspr_tx.next_msg);
+            tx_hz = e->wspr_tx.tx_freq_hz;
+            snprintf(e->wspr_tx.last_msg, sizeof(e->wspr_tx.last_msg), "%s", msg);
+            e->last_wspr_tx_slot = slot;
+          }
+          wsnap = e->wspr_tx;
+          pthread_mutex_unlock(&e->wspr_mu);
+
+          if (do_tx) {
+            uint8_t syms[WSPR_NSYM];
+            char err[160] = "";
+            if (!wspr_encode_symbols(msg, syms, err, sizeof(err))) {
+              emit_error(e, err);
+              pthread_mutex_lock(&e->wspr_mu);
+              e->wspr_tx.tx_enabled = false;
+              e->wspr_tx.tx_next = false;
+              wsnap = e->wspr_tx;
+              pthread_mutex_unlock(&e->wspr_mu);
+              emit_wspr_tx_state(e, &wsnap);
+              usleep(40000);
+              continue;
+            }
+
+            sound_in_suspend(&e->sound_in);
+            if (e->use_rig) rig_ctrl_set_ptt(&e->rig, true);
+            int delay_ms = (e->config && e->config->tx_delay > 0.0)
+                ? (int)lrint(e->config->tx_delay * 1000.0) : 200;
+            if (delay_ms > 1000) delay_ms = 1000;
+            if (delay_ms > 0) usleep((useconds_t)delay_ms * 1000u);
+
+            if (atomic_load(&e->tx_sched_stop) || !atomic_load(&e->running)) {
+              if (e->use_rig) rig_ctrl_set_ptt(&e->rig, false);
+              sound_in_resume(&e->sound_in);
+              break;
+            }
+
+            wspr_mod_start(&e->wspr_mod, syms, (double)tx_hz, 0.90);
+            atomic_store(&e->tx_is_wspr, true);
+            atomic_store(&e->tx_pcm_active, true);
+            atomic_store(&e->transmitting, true);
+            sound_out_start(&e->sound_out, wspr_pcm_pull, e);
+            emit_tx_state(e, true);
+            emit_wspr_tx_state(e, &wsnap);
+
+            char sbuf[160];
+            snprintf(sbuf, sizeof(sbuf), "TX WSPR: %s @ %d Hz", msg, tx_hz);
+            emit_status(e, sbuf);
+          }
+        }
       }
     }
 
@@ -1176,6 +1294,11 @@ void engine_init(forkedjtx_engine_t * e, engine_config_t * cfg)
   pthread_mutex_init(&e->qso_mu, NULL);
   pthread_mutex_init(&e->cb_mu, NULL);
   ft8_qso_init(&e->qso, cfg ? cfg->my_callsign : "", cfg ? cfg->my_grid : "");
+  wspr_tx_init(&e->wspr_tx, cfg ? cfg->my_callsign : "", cfg ? cfg->my_grid : "",
+               cfg ? cfg->wspr_power_dbm : 37, cfg ? cfg->wspr_tx_pct : 20,
+               cfg ? cfg->wspr_tx_freq_hz : 1500);
+  e->last_wspr_tx_slot = -1;
+  atomic_init(&e->tx_is_wspr, false);
   atomic_init(&e->tx_pcm_pos, 0);
   atomic_init(&e->tx_pcm_active, false);
   atomic_init(&e->tx_sched_stop, false);
@@ -1546,6 +1669,15 @@ void engine_halt_tx(forkedjtx_engine_t * e)
   ft8_qso_t snap = e->qso;
   pthread_mutex_unlock(&e->qso_mu);
   if (was_armed) emit_qso_state(e, &snap);
+
+  atomic_store(&e->tx_is_wspr, false);
+  pthread_mutex_lock(&e->wspr_mu);
+  bool w_armed = e->wspr_tx.tx_enabled || e->wspr_tx.tx_next;
+  e->wspr_tx.tx_enabled = false;
+  e->wspr_tx.tx_next = false;
+  wspr_tx_state_t wsnap = e->wspr_tx;
+  pthread_mutex_unlock(&e->wspr_mu);
+  if (w_armed) emit_wspr_tx_state(e, &wsnap);
 }
 
 void engine_qso_get(forkedjtx_engine_t * e, ft8_qso_t * out)
@@ -1638,4 +1770,88 @@ void engine_qso_clear(forkedjtx_engine_t * e)
   ft8_qso_t snap = e->qso;
   pthread_mutex_unlock(&e->qso_mu);
   emit_qso_state(e, &snap);
+}
+
+void engine_wspr_get(forkedjtx_engine_t * e, wspr_tx_state_t * out)
+{
+  pthread_mutex_lock(&e->wspr_mu);
+  wspr_tx_refresh_preview(&e->wspr_tx);
+  *out = e->wspr_tx;
+  pthread_mutex_unlock(&e->wspr_mu);
+}
+
+void engine_wspr_set_enable(forkedjtx_engine_t * e, bool enable)
+{
+  pthread_mutex_lock(&e->wspr_mu);
+  e->wspr_tx.tx_enabled = enable;
+  if (!enable) e->wspr_tx.consec_tx = 0;
+  wspr_tx_refresh_preview(&e->wspr_tx);
+  wspr_tx_state_t snap = e->wspr_tx;
+  pthread_mutex_unlock(&e->wspr_mu);
+  emit_wspr_tx_state(e, &snap);
+}
+
+void engine_wspr_set_tx_next(forkedjtx_engine_t * e, bool enable)
+{
+  pthread_mutex_lock(&e->wspr_mu);
+  e->wspr_tx.tx_next = enable;
+  wspr_tx_refresh_preview(&e->wspr_tx);
+  wspr_tx_state_t snap = e->wspr_tx;
+  pthread_mutex_unlock(&e->wspr_mu);
+  emit_wspr_tx_state(e, &snap);
+}
+
+void engine_wspr_set_pct(forkedjtx_engine_t * e, int pct)
+{
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  pthread_mutex_lock(&e->wspr_mu);
+  e->wspr_tx.tx_pct = pct;
+  if (e->config) e->config->wspr_tx_pct = pct;
+  wspr_tx_refresh_preview(&e->wspr_tx);
+  wspr_tx_state_t snap = e->wspr_tx;
+  pthread_mutex_unlock(&e->wspr_mu);
+  emit_wspr_tx_state(e, &snap);
+}
+
+void engine_wspr_set_power(forkedjtx_engine_t * e, int dbm)
+{
+  int snapped = wspr_snap_power_dbm(dbm);
+  pthread_mutex_lock(&e->wspr_mu);
+  e->wspr_tx.power_dbm = snapped;
+  if (e->config) e->config->wspr_power_dbm = snapped;
+  wspr_tx_refresh_preview(&e->wspr_tx);
+  wspr_tx_state_t snap = e->wspr_tx;
+  pthread_mutex_unlock(&e->wspr_mu);
+  emit_wspr_tx_state(e, &snap);
+}
+
+void engine_wspr_set_freq(forkedjtx_engine_t * e, int hz)
+{
+  if (hz < 1400) hz = 1400;
+  if (hz > 1600) hz = 1600;
+  pthread_mutex_lock(&e->wspr_mu);
+  e->wspr_tx.tx_freq_hz = hz;
+  if (e->config) e->config->wspr_tx_freq_hz = hz;
+  wspr_tx_refresh_preview(&e->wspr_tx);
+  wspr_tx_state_t snap = e->wspr_tx;
+  pthread_mutex_unlock(&e->wspr_mu);
+  emit_wspr_tx_state(e, &snap);
+}
+
+void engine_refresh_station(forkedjtx_engine_t * e)
+{
+  char const * mc = e->config ? e->config->my_callsign : "";
+  char const * mg = e->config ? e->config->my_grid : "";
+  pthread_mutex_lock(&e->qso_mu);
+  ft8_qso_set_station(&e->qso, mc, mg);
+  ft8_qso_t qsnap = e->qso;
+  pthread_mutex_unlock(&e->qso_mu);
+  emit_qso_state(e, &qsnap);
+
+  pthread_mutex_lock(&e->wspr_mu);
+  wspr_tx_set_station(&e->wspr_tx, mc, mg);
+  wspr_tx_state_t wsnap = e->wspr_tx;
+  pthread_mutex_unlock(&e->wspr_mu);
+  emit_wspr_tx_state(e, &wsnap);
 }

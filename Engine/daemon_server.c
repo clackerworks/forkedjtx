@@ -226,6 +226,14 @@ static void cb_qso_logged(void * ctx, ft8_qso_log_t const * e)
   enqueue_event((daemon_server_t *)ctx, false, line);
 }
 
+static void cb_wspr_tx_state(void * ctx, wspr_tx_state_t const * wspr)
+{
+  char tsv[512], line[576];
+  wspr_tx_to_tsv(wspr, tsv, sizeof(tsv));
+  snprintf(line, sizeof(line), "event\twspr_tx\t%s", tsv);
+  enqueue_event((daemon_server_t *)ctx, false, line);
+}
+
 /* --- Client I/O & command dispatch --- */
 static void send_line(daemon_client_t * c, char const * line, bool droppable)
 {
@@ -495,6 +503,37 @@ static bool handle_command(daemon_server_t * d, daemon_client_t * c, char const 
     send_line(c, out, false);
     return true;
   }
+  if (strcmp(cmd, "wspr") == 0) {
+    char sub[32] = "status";
+    int spos = 0;
+    sscanf(rest, "%31s%n", sub, &spos);
+    for (char * p = sub; *p; ++p) *p = (char)tolower((unsigned char)*p);
+    char const * arg = rest + spos;
+    while (*arg && isspace((unsigned char)*arg)) ++arg;
+
+    if (strcmp(sub, "enable") == 0) {
+      engine_wspr_set_enable(d->engine, parse_on_off(arg, true));
+    } else if (strcmp(sub, "next") == 0) {
+      engine_wspr_set_tx_next(d->engine, parse_on_off(arg, true));
+    } else if (strcmp(sub, "pct") == 0) {
+      engine_wspr_set_pct(d->engine, atoi(arg));
+    } else if (strcmp(sub, "power") == 0) {
+      engine_wspr_set_power(d->engine, atoi(arg));
+    } else if (strcmp(sub, "freq") == 0) {
+      engine_wspr_set_freq(d->engine, atoi(arg));
+    } else if (strcmp(sub, "status") != 0) {
+      send_line(c, "err unknown wspr subcommand (status|enable|next|pct|power|freq)", false);
+      return true;
+    }
+
+    wspr_tx_state_t snap;
+    engine_wspr_get(d->engine, &snap);
+    char tsv[512], out[576];
+    wspr_tx_to_tsv(&snap, tsv, sizeof(tsv));
+    snprintf(out, sizeof(out), "ok\t%s", tsv);
+    send_line(c, out, false);
+    return true;
+  }
   if (strcmp(cmd, "spectrum") == 0) {
     char arg[16] = "";
     sscanf(rest, "%15s", arg);
@@ -650,7 +689,8 @@ void daemon_init(daemon_server_t * d, forkedjtx_engine_t * engine)
       .on_status = cb_status,
       .on_error = cb_error,
       .on_qso_state = cb_qso_state,
-      .on_qso_logged = cb_qso_logged
+      .on_qso_logged = cb_qso_logged,
+      .on_wspr_tx_state = cb_wspr_tx_state
     };
     engine_set_callbacks(engine, &cbs);
   }
