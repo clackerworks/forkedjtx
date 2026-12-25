@@ -1,9 +1,11 @@
 #include "Engine/ini_file.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 char * str_trim_inplace(char * s)
 {
@@ -20,6 +22,21 @@ static char * xstrdup(char const * s)
   char * p = (char *)malloc(n + 1);
   if (p) memcpy(p, s ? s : "", n + 1);
   return p;
+}
+
+static void ensure_parent_dirs(char const * path)
+{
+  char buf[512];
+  snprintf(buf, sizeof(buf), "%s", path);
+  for (char * p = buf + 1; *p; ++p) {
+    if (*p == '/') {
+      *p = '\0';
+      if (mkdir(buf, 0755) != 0 && errno != EEXIST) {
+        /* best effort; fopen will report actual failure */
+      }
+      *p = '/';
+    }
+  }
 }
 
 void ini_init(ini_file_t * ini)
@@ -135,10 +152,10 @@ bool ini_save(ini_file_t const * ini, char const * path_override)
 {
   char const * target = (path_override && *path_override) ? path_override : ini->path;
   if (!target || !*target) return false;
+  ensure_parent_dirs(target);
   FILE * f = fopen(target, "w");
   if (!f) return false;
 
-  /* Emit grouped by distinct section in order of first appearance */
   bool * emitted = (bool *)calloc(ini->count ? ini->count : 1, sizeof(bool));
   if (!emitted) { fclose(f); return false; }
 
@@ -152,10 +169,7 @@ bool ini_save(ini_file_t const * ini, char const * path_override)
     for (size_t j = i; j < ini->count; ++j) {
       if (!emitted[j] && strcmp(ini->entries[j].section, sec) == 0) {
         emitted[j] = true;
-        char const * v = ini->entries[j].value;
-        bool need_q = (strncmp(v, "@Variant(", 9) != 0) && (strchr(v, ',') || strchr(v, ':'));
-        if (need_q) fprintf(f, "%s=\"%s\"\n", ini->entries[j].key, v);
-        else        fprintf(f, "%s=%s\n", ini->entries[j].key, v);
+        fprintf(f, "%s=%s\n", ini->entries[j].key, ini->entries[j].value);
       }
     }
   }
@@ -198,45 +212,4 @@ bool ini_get_bool(ini_file_t const * ini, char const * section, char const * key
   if (strcasecmp(s, "false") == 0 || strcmp(s, "0") == 0 ||
       strcasecmp(s, "no") == 0 || strcasecmp(s, "off") == 0) return false;
   return def;
-}
-
-void ini_decode_variant_lower(char const * raw, char * dst, size_t dst_sz)
-{
-  if (!dst || dst_sz == 0) return;
-  size_t out = 0;
-  if (!raw) { dst[0] = '\0'; return; }
-  if (strncmp(raw, "@Variant(", 9) != 0) {
-    for (size_t i = 0; raw[i] && out + 1 < dst_sz; ++i) {
-      dst[out++] = (char)tolower((unsigned char)raw[i]);
-    }
-    dst[out] = '\0';
-    return;
-  }
-  for (size_t i = 9; raw[i] && out + 1 < dst_sz; ++i) {
-    if (raw[i] == '\\' && raw[i + 1]) {
-      if (raw[i + 1] == 'x' && raw[i + 2]) {
-        unsigned int val = 0;
-        size_t j = i + 2;
-        int d = 0;
-        while (raw[j] && d < 2 && isxdigit((unsigned char)raw[j])) {
-          val <<= 4;
-          char h = raw[j++];
-          if (h >= '0' && h <= '9') val |= (unsigned int)(h - '0');
-          else if (h >= 'a' && h <= 'f') val |= (unsigned int)(h - 'a' + 10);
-          else val |= (unsigned int)(h - 'A' + 10);
-          ++d;
-        }
-        dst[out++] = (val >= 0x20 && val < 0x7f) ? (char)tolower((int)val) : ' ';
-        i = j - 1;
-      } else if (raw[i + 1] == '0') {
-        dst[out++] = ' ';
-        ++i;
-      } else {
-        dst[out++] = (char)tolower((unsigned char)raw[++i]);
-      }
-    } else {
-      dst[out++] = (char)tolower((unsigned char)raw[i]);
-    }
-  }
-  dst[out] = '\0';
 }

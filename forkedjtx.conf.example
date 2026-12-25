@@ -1,0 +1,41 @@
+# forkedjtx configuration file
+# Copy to ~/.config/forkedjtx/forkedjtx.conf (or pass -c /path/to/forkedjtx.conf)
+
+[station]
+callsign=N0CALL
+grid=EM10
+
+[rig]
+# name: None, QRPLabs QCX/QDX, Kenwood/TS-480, or rigctld (with network_port=127.0.0.1:4532)
+name=QRPLabs QCX/QDX
+serial_port=/dev/ttyACM0
+network_port=
+usb_port=
+baud=4800
+data_bits=8
+stop_bits=1
+handshake=None
+force_dtr=false
+dtr=false
+force_rts=false
+rts=false
+ptt_method=CAT
+ptt_port=/dev/ttyACM0
+audio_source=Front
+split_mode=None
+data_mode=None
+poll_interval=1
+
+[audio]
+# Use ALSA device names from `aplay -L` / `arecord -L` (e.g. default:CARD=B, plughw:CARD=B,DEV=0)
+input=default
+output=default
+input_channel=Mono
+output_channel=Mono
+
+[dsp]
+rx_bandwidth=2500
+tx_delay=0.2
+psk_reporter=false
+cal_intercept=0
+cal_slope_ppm=0

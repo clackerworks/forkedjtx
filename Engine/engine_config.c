@@ -7,86 +7,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-static char const * ptt_to_str(ptt_method_t m)
+static void copy_lower_trim(char * dst, size_t dst_sz, char const * src)
 {
-  switch (m) {
-  case PTT_CAT: return "CAT";
-  case PTT_DTR: return "DTR";
-  case PTT_RTS: return "RTS";
-  default:      return "VOX";
-  }
-}
-
-static ptt_method_t parse_ptt(char const * raw)
-{
-  char s[128];
-  ini_decode_variant_lower(raw, s, sizeof(s));
-  if (strstr(s, "cat")) return PTT_CAT;
-  if (strstr(s, "dtr")) return PTT_DTR;
-  if (strstr(s, "rts")) return PTT_RTS;
-  return PTT_VOX;
-}
-
-static char const * split_to_str(split_mode_t m)
-{
-  switch (m) {
-  case SPLIT_RIG:    return "Rig";
-  case SPLIT_FAKEIT: return "FakeIt";
-  default:           return "None";
-  }
-}
-
-static split_mode_t parse_split(char const * raw)
-{
-  char s[128];
-  ini_decode_variant_lower(raw, s, sizeof(s));
-  if (strstr(s, "rig")) return SPLIT_RIG;
-  if (strstr(s, "fakeit") || strstr(s, "emulate")) return SPLIT_FAKEIT;
-  return SPLIT_NONE;
-}
-
-static data_bits_t parse_data_bits(char const * raw)
-{
-  char s[128];
-  ini_decode_variant_lower(raw, s, sizeof(s));
-  if (strstr(s, "seven") || strcmp(s, "7") == 0) return DATA_BITS_7;
-  if (strstr(s, "eight") || strcmp(s, "8") == 0) return DATA_BITS_8;
-  return DATA_BITS_DEFAULT;
-}
-
-static stop_bits_t parse_stop_bits(char const * raw)
-{
-  char s[128];
-  ini_decode_variant_lower(raw, s, sizeof(s));
-  if (strstr(s, "one") || strcmp(s, "1") == 0) return STOP_BITS_1;
-  if (strstr(s, "two") || strcmp(s, "2") == 0) return STOP_BITS_2;
-  return STOP_BITS_DEFAULT;
-}
-
-static handshake_t parse_handshake(char const * raw)
-{
-  char s[128];
-  ini_decode_variant_lower(raw, s, sizeof(s));
-  if (strstr(s, "xon")) return HANDSHAKE_XONXOFF;
-  if (strstr(s, "hardware") || strstr(s, "rtscts")) return HANDSHAKE_HARDWARE;
-  if (strstr(s, "none")) return HANDSHAKE_NONE;
-  return HANDSHAKE_DEFAULT;
-}
-
-static tx_audio_src_t parse_audio_src(char const * raw)
-{
-  char s[128];
-  ini_decode_variant_lower(raw, s, sizeof(s));
-  return strstr(s, "rear") ? TX_AUDIO_REAR : TX_AUDIO_FRONT;
-}
-
-static data_mode_t parse_data_mode(char const * raw)
-{
-  char s[128];
-  ini_decode_variant_lower(raw, s, sizeof(s));
-  if (strstr(s, "usb")) return DATA_MODE_USB;
-  if (strstr(s, "data")) return DATA_MODE_DATA;
-  return DATA_MODE_NONE;
+  if (!dst || dst_sz == 0) return;
+  if (!src) { dst[0] = '\0'; return; }
+  while (*src && isspace((unsigned char)*src)) ++src;
+  size_t n = strlen(src);
+  while (n > 0 && isspace((unsigned char)src[n - 1])) --n;
+  if (n >= dst_sz) n = dst_sz - 1;
+  for (size_t i = 0; i < n; ++i) dst[i] = (char)tolower((unsigned char)src[i]);
+  dst[n] = '\0';
 }
 
 static void copy_upper_trim(char * dst, size_t dst_sz, char const * src)
@@ -113,10 +43,134 @@ static void copy_trim(char * dst, size_t dst_sz, char const * src)
   dst[n] = '\0';
 }
 
+static char const * ptt_to_str(ptt_method_t m)
+{
+  switch (m) {
+  case PTT_CAT: return "CAT";
+  case PTT_DTR: return "DTR";
+  case PTT_RTS: return "RTS";
+  default:      return "VOX";
+  }
+}
+
+static ptt_method_t parse_ptt(char const * raw)
+{
+  char s[64];
+  copy_lower_trim(s, sizeof(s), raw);
+  if (strcmp(s, "cat") == 0) return PTT_CAT;
+  if (strcmp(s, "dtr") == 0) return PTT_DTR;
+  if (strcmp(s, "rts") == 0) return PTT_RTS;
+  return PTT_VOX;
+}
+
+static char const * split_to_str(split_mode_t m)
+{
+  switch (m) {
+  case SPLIT_RIG:    return "Rig";
+  case SPLIT_FAKEIT: return "FakeIt";
+  default:           return "None";
+  }
+}
+
+static split_mode_t parse_split(char const * raw)
+{
+  char s[64];
+  copy_lower_trim(s, sizeof(s), raw);
+  if (strcmp(s, "rig") == 0) return SPLIT_RIG;
+  if (strcmp(s, "fakeit") == 0 || strcmp(s, "fake_it") == 0) return SPLIT_FAKEIT;
+  return SPLIT_NONE;
+}
+
+static char const * data_bits_to_str(data_bits_t d)
+{
+  switch (d) {
+  case DATA_BITS_7: return "7";
+  case DATA_BITS_8: return "8";
+  default:          return "default";
+  }
+}
+
+static data_bits_t parse_data_bits(char const * raw)
+{
+  char s[32];
+  copy_lower_trim(s, sizeof(s), raw);
+  if (strcmp(s, "7") == 0 || strcmp(s, "seven") == 0) return DATA_BITS_7;
+  if (strcmp(s, "8") == 0 || strcmp(s, "eight") == 0) return DATA_BITS_8;
+  return DATA_BITS_DEFAULT;
+}
+
+static char const * stop_bits_to_str(stop_bits_t sb)
+{
+  switch (sb) {
+  case STOP_BITS_1: return "1";
+  case STOP_BITS_2: return "2";
+  default:          return "default";
+  }
+}
+
+static stop_bits_t parse_stop_bits(char const * raw)
+{
+  char s[32];
+  copy_lower_trim(s, sizeof(s), raw);
+  if (strcmp(s, "1") == 0 || strcmp(s, "one") == 0) return STOP_BITS_1;
+  if (strcmp(s, "2") == 0 || strcmp(s, "two") == 0) return STOP_BITS_2;
+  return STOP_BITS_DEFAULT;
+}
+
+static char const * handshake_to_str(handshake_t h)
+{
+  switch (h) {
+  case HANDSHAKE_NONE:     return "None";
+  case HANDSHAKE_XONXOFF:  return "XONXOFF";
+  case HANDSHAKE_HARDWARE: return "Hardware";
+  default:                 return "default";
+  }
+}
+
+static handshake_t parse_handshake(char const * raw)
+{
+  char s[32];
+  copy_lower_trim(s, sizeof(s), raw);
+  if (strcmp(s, "xonxoff") == 0 || strcmp(s, "xon") == 0) return HANDSHAKE_XONXOFF;
+  if (strcmp(s, "hardware") == 0 || strcmp(s, "rtscts") == 0) return HANDSHAKE_HARDWARE;
+  if (strcmp(s, "none") == 0) return HANDSHAKE_NONE;
+  return HANDSHAKE_DEFAULT;
+}
+
+static tx_audio_src_t parse_audio_src(char const * raw)
+{
+  char s[32];
+  copy_lower_trim(s, sizeof(s), raw);
+  return strcmp(s, "rear") == 0 ? TX_AUDIO_REAR : TX_AUDIO_FRONT;
+}
+
+static char const * data_mode_to_str(data_mode_t m)
+{
+  switch (m) {
+  case DATA_MODE_USB:  return "USB";
+  case DATA_MODE_DATA: return "Data";
+  default:             return "None";
+  }
+}
+
+static data_mode_t parse_data_mode(char const * raw)
+{
+  char s[32];
+  copy_lower_trim(s, sizeof(s), raw);
+  if (strcmp(s, "usb") == 0) return DATA_MODE_USB;
+  if (strcmp(s, "data") == 0) return DATA_MODE_DATA;
+  return DATA_MODE_NONE;
+}
+
 void engine_config_default_ini_path(char * dst, size_t dst_sz)
 {
+  char const * xdg = getenv("XDG_CONFIG_HOME");
+  if (xdg && *xdg) {
+    snprintf(dst, dst_sz, "%s/%s", xdg, FORKEDJTX_DEFAULT_CONFIG_REL);
+    return;
+  }
   char const * home = getenv("HOME");
-  snprintf(dst, dst_sz, "%s/.config/WSJT-X.ini", (home && *home) ? home : ".");
+  snprintf(dst, dst_sz, "%s/.config/%s", (home && *home) ? home : ".", FORKEDJTX_DEFAULT_CONFIG_REL);
 }
 
 void engine_config_init(engine_config_t * cfg, char const * ini_path)
@@ -146,67 +200,85 @@ void engine_config_load(engine_config_t * cfg)
 {
   if (!cfg->ini_path[0]) return;
   ini_load(&cfg->ini, cfg->ini_path);
-  char const * s = "Configuration";
-  copy_upper_trim(cfg->my_callsign, sizeof(cfg->my_callsign), ini_get_str(&cfg->ini, s, "MyCall", ""));
-  copy_trim(cfg->my_grid, sizeof(cfg->my_grid), ini_get_str(&cfg->ini, s, "MyGrid", ""));
-  snprintf(cfg->rig_params.rig_name, sizeof(cfg->rig_params.rig_name), "%s", ini_get_str(&cfg->ini, s, "Rig", "None"));
-  snprintf(cfg->rig_params.serial_port, sizeof(cfg->rig_params.serial_port), "%s", ini_get_str(&cfg->ini, s, "CATSerialPort", ""));
-  snprintf(cfg->rig_params.network_port, sizeof(cfg->rig_params.network_port), "%s", ini_get_str(&cfg->ini, s, "CATNetworkPort", ""));
-  snprintf(cfg->rig_params.usb_port, sizeof(cfg->rig_params.usb_port), "%s", ini_get_str(&cfg->ini, s, "CATUSBPort", ""));
-  cfg->rig_params.baud = ini_get_int(&cfg->ini, s, "CATSerialRate", FORKEDJTX_DEFAULT_BAUD);
-  cfg->rig_params.data_bits = parse_data_bits(ini_get_str(&cfg->ini, s, "CATDataBits", ""));
-  cfg->rig_params.stop_bits = parse_stop_bits(ini_get_str(&cfg->ini, s, "CATStopBits", ""));
-  cfg->rig_params.handshake = parse_handshake(ini_get_str(&cfg->ini, s, "CATHandshake", ""));
-  cfg->rig_params.force_dtr = ini_get_bool(&cfg->ini, s, "CATForceDTR", false);
-  cfg->rig_params.dtr_high = ini_get_bool(&cfg->ini, s, "DTR", false);
-  cfg->rig_params.force_rts = ini_get_bool(&cfg->ini, s, "CATForceRTS", false);
-  cfg->rig_params.rts_high = ini_get_bool(&cfg->ini, s, "RTS", false);
-  cfg->rig_params.ptt_type = parse_ptt(ini_get_str(&cfg->ini, s, "PTTMethod", ""));
-  snprintf(cfg->rig_params.ptt_port, sizeof(cfg->rig_params.ptt_port), "%s", ini_get_str(&cfg->ini, s, "PTTport", ""));
-  cfg->rig_params.audio_source = parse_audio_src(ini_get_str(&cfg->ini, s, "TXAudioSource", ""));
-  cfg->rig_params.split_mode = parse_split(ini_get_str(&cfg->ini, s, "SplitMode", ""));
-  cfg->rig_params.poll_interval = ini_get_int(&cfg->ini, s, "Polling", FORKEDJTX_DEFAULT_POLL);
-  cfg->data_mode = parse_data_mode(ini_get_str(&cfg->ini, s, "DataMode", ""));
-  snprintf(cfg->sound_in_name, sizeof(cfg->sound_in_name), "%s", ini_get_str(&cfg->ini, s, "SoundInName", FORKEDJTX_DEFAULT_IN_DEV));
-  snprintf(cfg->sound_out_name, sizeof(cfg->sound_out_name), "%s", ini_get_str(&cfg->ini, s, "SoundOutName", FORKEDJTX_DEFAULT_OUT_DEV));
-  cfg->audio_in_channel = audio_channel_from_str(ini_get_str(&cfg->ini, s, "AudioInputChannel", "Mono"));
-  cfg->audio_out_channel = audio_channel_from_str(ini_get_str(&cfg->ini, s, "AudioOutputChannel", "Mono"));
-  cfg->rx_bandwidth = ini_get_int(&cfg->ini, s, "RxBandwidth", 2500);
-  cfg->tx_delay = ini_get_double(&cfg->ini, s, "TxDelay", 0.2);
-  cfg->psk_reporter = ini_get_bool(&cfg->ini, s, "PSKReporter", false);
-  cfg->cal_intercept = ini_get_double(&cfg->ini, s, "CalibrationIntercept", 0.0);
-  cfg->cal_slope_ppm = ini_get_double(&cfg->ini, s, "CalibrationSlopePPM", 0.0);
+
+  copy_upper_trim(cfg->my_callsign, sizeof(cfg->my_callsign), ini_get_str(&cfg->ini, "station", "callsign", ""));
+  copy_trim(cfg->my_grid, sizeof(cfg->my_grid), ini_get_str(&cfg->ini, "station", "grid", ""));
+
+  snprintf(cfg->rig_params.rig_name, sizeof(cfg->rig_params.rig_name), "%s",
+           ini_get_str(&cfg->ini, "rig", "name", "None"));
+  snprintf(cfg->rig_params.serial_port, sizeof(cfg->rig_params.serial_port), "%s",
+           ini_get_str(&cfg->ini, "rig", "serial_port", ""));
+  snprintf(cfg->rig_params.network_port, sizeof(cfg->rig_params.network_port), "%s",
+           ini_get_str(&cfg->ini, "rig", "network_port", ""));
+  snprintf(cfg->rig_params.usb_port, sizeof(cfg->rig_params.usb_port), "%s",
+           ini_get_str(&cfg->ini, "rig", "usb_port", ""));
+  cfg->rig_params.baud = ini_get_int(&cfg->ini, "rig", "baud", FORKEDJTX_DEFAULT_BAUD);
+  cfg->rig_params.data_bits = parse_data_bits(ini_get_str(&cfg->ini, "rig", "data_bits", "default"));
+  cfg->rig_params.stop_bits = parse_stop_bits(ini_get_str(&cfg->ini, "rig", "stop_bits", "default"));
+  cfg->rig_params.handshake = parse_handshake(ini_get_str(&cfg->ini, "rig", "handshake", "default"));
+  cfg->rig_params.force_dtr = ini_get_bool(&cfg->ini, "rig", "force_dtr", false);
+  cfg->rig_params.dtr_high = ini_get_bool(&cfg->ini, "rig", "dtr", false);
+  cfg->rig_params.force_rts = ini_get_bool(&cfg->ini, "rig", "force_rts", false);
+  cfg->rig_params.rts_high = ini_get_bool(&cfg->ini, "rig", "rts", false);
+  cfg->rig_params.ptt_type = parse_ptt(ini_get_str(&cfg->ini, "rig", "ptt_method", "VOX"));
+  snprintf(cfg->rig_params.ptt_port, sizeof(cfg->rig_params.ptt_port), "%s",
+           ini_get_str(&cfg->ini, "rig", "ptt_port", ""));
+  cfg->rig_params.audio_source = parse_audio_src(ini_get_str(&cfg->ini, "rig", "audio_source", "Front"));
+  cfg->rig_params.split_mode = parse_split(ini_get_str(&cfg->ini, "rig", "split_mode", "None"));
+  cfg->rig_params.poll_interval = ini_get_int(&cfg->ini, "rig", "poll_interval", FORKEDJTX_DEFAULT_POLL);
+  cfg->data_mode = parse_data_mode(ini_get_str(&cfg->ini, "rig", "data_mode", "None"));
+
+  snprintf(cfg->sound_in_name, sizeof(cfg->sound_in_name), "%s",
+           ini_get_str(&cfg->ini, "audio", "input", FORKEDJTX_DEFAULT_IN_DEV));
+  snprintf(cfg->sound_out_name, sizeof(cfg->sound_out_name), "%s",
+           ini_get_str(&cfg->ini, "audio", "output", FORKEDJTX_DEFAULT_OUT_DEV));
+  cfg->audio_in_channel = audio_channel_from_str(ini_get_str(&cfg->ini, "audio", "input_channel", "Mono"));
+  cfg->audio_out_channel = audio_channel_from_str(ini_get_str(&cfg->ini, "audio", "output_channel", "Mono"));
+
+  cfg->rx_bandwidth = ini_get_int(&cfg->ini, "dsp", "rx_bandwidth", 2500);
+  cfg->tx_delay = ini_get_double(&cfg->ini, "dsp", "tx_delay", 0.2);
+  cfg->psk_reporter = ini_get_bool(&cfg->ini, "dsp", "psk_reporter", false);
+  cfg->cal_intercept = ini_get_double(&cfg->ini, "dsp", "cal_intercept", 0.0);
+  cfg->cal_slope_ppm = ini_get_double(&cfg->ini, "dsp", "cal_slope_ppm", 0.0);
 }
 
 void engine_config_save(engine_config_t * cfg)
 {
   if (!cfg->ini_path[0]) return;
-  char const * s = "Configuration";
-  ini_set_str(&cfg->ini, s, "MyCall", cfg->my_callsign);
-  ini_set_str(&cfg->ini, s, "MyGrid", cfg->my_grid);
-  ini_set_str(&cfg->ini, s, "Rig", cfg->rig_params.rig_name);
-  ini_set_str(&cfg->ini, s, "CATSerialPort", cfg->rig_params.serial_port);
-  ini_set_str(&cfg->ini, s, "CATNetworkPort", cfg->rig_params.network_port);
-  ini_set_str(&cfg->ini, s, "CATUSBPort", cfg->rig_params.usb_port);
-  ini_set_int(&cfg->ini, s, "CATSerialRate", cfg->rig_params.baud);
-  ini_set_bool(&cfg->ini, s, "CATForceDTR", cfg->rig_params.force_dtr);
-  ini_set_bool(&cfg->ini, s, "DTR", cfg->rig_params.dtr_high);
-  ini_set_bool(&cfg->ini, s, "CATForceRTS", cfg->rig_params.force_rts);
-  ini_set_bool(&cfg->ini, s, "RTS", cfg->rig_params.rts_high);
-  ini_set_str(&cfg->ini, s, "PTTMethod", ptt_to_str(cfg->rig_params.ptt_type));
-  ini_set_str(&cfg->ini, s, "PTTport", cfg->rig_params.ptt_port);
-  ini_set_str(&cfg->ini, s, "TXAudioSource", cfg->rig_params.audio_source == TX_AUDIO_REAR ? "Rear" : "Front");
-  ini_set_str(&cfg->ini, s, "SplitMode", split_to_str(cfg->rig_params.split_mode));
-  ini_set_int(&cfg->ini, s, "Polling", cfg->rig_params.poll_interval);
-  ini_set_str(&cfg->ini, s, "SoundInName", cfg->sound_in_name);
-  ini_set_str(&cfg->ini, s, "SoundOutName", cfg->sound_out_name);
-  ini_set_str(&cfg->ini, s, "AudioInputChannel", audio_channel_to_str(cfg->audio_in_channel));
-  ini_set_str(&cfg->ini, s, "AudioOutputChannel", audio_channel_to_str(cfg->audio_out_channel));
-  ini_set_int(&cfg->ini, s, "RxBandwidth", cfg->rx_bandwidth);
-  ini_set_double(&cfg->ini, s, "TxDelay", cfg->tx_delay);
-  ini_set_bool(&cfg->ini, s, "PSKReporter", cfg->psk_reporter);
-  ini_set_double(&cfg->ini, s, "CalibrationIntercept", cfg->cal_intercept);
-  ini_set_double(&cfg->ini, s, "CalibrationSlopePPM", cfg->cal_slope_ppm);
+
+  ini_set_str(&cfg->ini, "station", "callsign", cfg->my_callsign);
+  ini_set_str(&cfg->ini, "station", "grid", cfg->my_grid);
+
+  ini_set_str(&cfg->ini, "rig", "name", cfg->rig_params.rig_name);
+  ini_set_str(&cfg->ini, "rig", "serial_port", cfg->rig_params.serial_port);
+  ini_set_str(&cfg->ini, "rig", "network_port", cfg->rig_params.network_port);
+  ini_set_str(&cfg->ini, "rig", "usb_port", cfg->rig_params.usb_port);
+  ini_set_int(&cfg->ini, "rig", "baud", cfg->rig_params.baud);
+  ini_set_str(&cfg->ini, "rig", "data_bits", data_bits_to_str(cfg->rig_params.data_bits));
+  ini_set_str(&cfg->ini, "rig", "stop_bits", stop_bits_to_str(cfg->rig_params.stop_bits));
+  ini_set_str(&cfg->ini, "rig", "handshake", handshake_to_str(cfg->rig_params.handshake));
+  ini_set_bool(&cfg->ini, "rig", "force_dtr", cfg->rig_params.force_dtr);
+  ini_set_bool(&cfg->ini, "rig", "dtr", cfg->rig_params.dtr_high);
+  ini_set_bool(&cfg->ini, "rig", "force_rts", cfg->rig_params.force_rts);
+  ini_set_bool(&cfg->ini, "rig", "rts", cfg->rig_params.rts_high);
+  ini_set_str(&cfg->ini, "rig", "ptt_method", ptt_to_str(cfg->rig_params.ptt_type));
+  ini_set_str(&cfg->ini, "rig", "ptt_port", cfg->rig_params.ptt_port);
+  ini_set_str(&cfg->ini, "rig", "audio_source", cfg->rig_params.audio_source == TX_AUDIO_REAR ? "Rear" : "Front");
+  ini_set_str(&cfg->ini, "rig", "split_mode", split_to_str(cfg->rig_params.split_mode));
+  ini_set_str(&cfg->ini, "rig", "data_mode", data_mode_to_str(cfg->data_mode));
+  ini_set_int(&cfg->ini, "rig", "poll_interval", cfg->rig_params.poll_interval);
+
+  ini_set_str(&cfg->ini, "audio", "input", cfg->sound_in_name);
+  ini_set_str(&cfg->ini, "audio", "output", cfg->sound_out_name);
+  ini_set_str(&cfg->ini, "audio", "input_channel", audio_channel_to_str(cfg->audio_in_channel));
+  ini_set_str(&cfg->ini, "audio", "output_channel", audio_channel_to_str(cfg->audio_out_channel));
+
+  ini_set_int(&cfg->ini, "dsp", "rx_bandwidth", cfg->rx_bandwidth);
+  ini_set_double(&cfg->ini, "dsp", "tx_delay", cfg->tx_delay);
+  ini_set_bool(&cfg->ini, "dsp", "psk_reporter", cfg->psk_reporter);
+  ini_set_double(&cfg->ini, "dsp", "cal_intercept", cfg->cal_intercept);
+  ini_set_double(&cfg->ini, "dsp", "cal_slope_ppm", cfg->cal_slope_ppm);
+
   ini_save(&cfg->ini, cfg->ini_path);
 }
 

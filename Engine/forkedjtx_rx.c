@@ -34,7 +34,7 @@ static void on_decode(void * ctx, decoded_msg_t const * m)
 static void print_usage(char const * prog)
 {
   printf("Usage: %s [options]\n"
-         "  -c, --config <path>     Path to INI settings file\n"
+         "  -c, --config <path>     Path to config file (default: ~/.config/forkedjtx/forkedjtx.conf)\n"
          "  -m, --mode <mode>       Mode: FT8, FT4, or WSPR (default: %s)\n"
          "  -d, --depth <1..3>      Decode depth (default: %d)\n"
          "  -f, --freq <hz>         Tune rig to frequency in Hz\n"

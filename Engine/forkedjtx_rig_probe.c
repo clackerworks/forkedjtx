@@ -75,7 +75,7 @@ static void on_rig_update(void * ctx, rig_state_t const * st)
 static void print_usage(char const * prog)
 {
   printf("Usage: %s [options]\n"
-         "  -c, --config <path>      Path to INI settings file\n"
+         "  -c, --config <path>      Path to config file (default: ~/.config/forkedjtx/forkedjtx.conf)\n"
          "      --list-audio         List ALSA audio input and output devices and exit\n"
          "      --no-rig             Only print loaded config and exit\n"
          "      --ptt-test <sec>     Key PTT for N seconds (zero audio) after rig comes online\n"

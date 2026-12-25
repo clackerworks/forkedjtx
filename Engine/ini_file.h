@@ -11,10 +11,10 @@ typedef struct {
 } ini_entry_t;
 
 typedef struct {
-  char path[512];
   ini_entry_t * entries;
   size_t count;
   size_t cap;
+  char path[512];
 } ini_file_t;
 
 void ini_init(ini_file_t * ini);
@@ -32,8 +32,6 @@ void ini_set_int(ini_file_t * ini, char const * section, char const * key, int v
 void ini_set_double(ini_file_t * ini, char const * section, char const * key, double val);
 void ini_set_bool(ini_file_t * ini, char const * section, char const * key, bool val);
 
-/* Decode legacy QSettings @Variant(...) hex escapes to lowercase ASCII for enum matching. */
-void ini_decode_variant_lower(char const * raw, char * dst, size_t dst_sz);
 char * str_trim_inplace(char * s);
 
 #endif

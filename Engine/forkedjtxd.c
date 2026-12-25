@@ -28,7 +28,7 @@ static void on_log(void * ctx, char const * msg)
 static void print_usage(char const * prog)
 {
   printf("Usage: %s [options]\n"
-         "  -c, --config <path>   Path to INI settings file (default: ~/.config/WSJT-X.ini)\n"
+         "  -c, --config <path>   Path to config file (default: ~/.config/forkedjtx/forkedjtx.conf)\n"
          "      --socket <path>   UNIX domain socket path (default: %s)\n"
          "  -m, --mode <mode>     Initial mode: FT8, FT4, or WSPR (default: %s)\n"
          "  -d, --depth <1..3>    Decode depth 1=Fast 2=Normal 3=Deep (default: %d)\n"
