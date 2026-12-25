@@ -170,9 +170,10 @@ def parse_qso_kv(tokens) -> dict:
     }
 
 class BridgeServer:
-    def __init__(self, socket_path: str, web_dir: str):
+    def __init__(self, socket_path: str, web_dir: str, stop_evt: asyncio.Event | None = None):
         self.socket_path = socket_path
         self.web_dir = os.path.realpath(web_dir)
+        self.stop_evt = stop_evt or asyncio.Event()
 
     async def unix_oneshot(self, cmd: str) -> str:
         reader, writer = await asyncio.open_unix_connection(self.socket_path)
@@ -538,28 +539,41 @@ class BridgeServer:
 
         t1 = asyncio.create_task(ws_to_unix())
         t2 = asyncio.create_task(unix_to_ws())
-        done, pending_tasks = await asyncio.wait([t1, t2], return_when=asyncio.FIRST_COMPLETED)
+        t3 = asyncio.create_task(self.stop_evt.wait())
+        done, pending_tasks = await asyncio.wait([t1, t2, t3], return_when=asyncio.FIRST_COMPLETED)
         for t in pending_tasks:
             t.cancel()
-        for w in (u_writer, ws_writer):
-            w.close()
+        if self.stop_evt.is_set():
             try:
-                await w.wait_closed()
+                ws_writer.write(encode_ws_frame(0x08, b""))
+            except Exception:
+                pass
+        for w in (u_writer, ws_writer):
+            try:
+                w.close()
+                await asyncio.wait_for(w.wait_closed(), timeout=0.5)
             except Exception:
                 pass
 
 
 async def run(args):
-    bridge = BridgeServer(args.socket, args.web_dir)
+    stop_evt = asyncio.Event()
+    bridge = BridgeServer(args.socket, args.web_dir, stop_evt)
     server = await asyncio.start_server(bridge.handle_client, args.bind, args.port)
     print(f"[ws_bridge] serving http://{args.bind}:{args.port} (web={bridge.web_dir}) <-> unix://{args.socket}",
           file=sys.stderr, flush=True)
-    stop_evt = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop_evt.set)
-    async with server:
-        await stop_evt.wait()
+    await stop_evt.wait()
+    server.close()
+    if hasattr(server, "close_clients"):
+        server.close_clients()
+    try:
+        await asyncio.wait_for(server.wait_closed(), timeout=1.0)
+    except asyncio.TimeoutError:
+        if hasattr(server, "abort_clients"):
+            server.abort_clients()
 
 
 def main():
