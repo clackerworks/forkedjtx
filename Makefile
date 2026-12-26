@@ -393,14 +393,6 @@ config.h: config.def.h
 	cp config.def.h config.h
 
 # --- Pure C11 rules (.c.o never collides with Fortran .o) ---
-$(OBJDIR)/lib/pocketfft/pocketfft.c.o: lib/pocketfft/pocketfft.c lib/pocketfft/pocketfft.h lib/pocketfft/pocketfft_impl.inc
-	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(PFFT_CFLAGS) -c $< -o $@
-
-$(OBJDIR)/lib/pfft_bridge.c.o: lib/pfft_bridge.c lib/pfft_bridge.h lib/pocketfft/pocketfft.h
-	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(PFFT_CFLAGS) -c $< -o $@
-
 $(OBJDIR)/lib/%.c.o: lib/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(LIB_CFLAGS) -c $< -o $@
@@ -417,21 +409,13 @@ $(BUILDDIR)/forkedjtxd: $(OBJDIR)/Engine/daemon_server.c.o $(OBJDIR)/Engine/fork
 	$(CC) $(OBJDIR)/Engine/daemon_server.c.o $(OBJDIR)/Engine/forkedjtxd.c.o $(ENGINE_LIBS) -o $@
 
 # --- wsprd ---
-$(OBJDIR)/wsprd/lib/pocketfft/pocketfft.o: lib/pocketfft/pocketfft.c lib/pocketfft/pocketfft.h lib/pocketfft/pocketfft_impl.inc
-	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(PFFT_CFLAGS) -c $< -o $@
-
-$(OBJDIR)/wsprd/lib/pfft_bridge.o: lib/pfft_bridge.c lib/pfft_bridge.h lib/pocketfft/pocketfft.h
-	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(PFFT_CFLAGS) -c $< -o $@
-
 $(OBJDIR)/wsprd/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) -O2 -c $< -o $@
+	$(CC) $(CPPFLAGS) $(LIB_CFLAGS) -c $< -o $@
 
 $(OBJDIR)/wsprd/%.o: %.f90
 	@mkdir -p $(dir $@) $(MODDIR)
-	$(FC) $(CPPFLAGS) -O2 -fno-second-underscore -fno-f2c -Wno-conversion -J$(MODDIR) -I$(MODDIR) -Ilib -c $< -o $@
+	$(FC) $(CPPFLAGS) $(FFLAGS) -J$(MODDIR) -I$(MODDIR) -Ilib -c $< -o $@
 
 $(BUILDDIR)/wsprd: $(WSPRD_OBJS)
 	@mkdir -p $(dir $@)

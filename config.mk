@@ -6,17 +6,15 @@ CC      = gcc
 FC      = gfortran
 AR      = ar
 
-CPPFLAGS = -I. -IEngine -D_GNU_SOURCE -DUNIX -DBIGSYM=1
-CFLAGS   = -O2 -std=c11 -Wall -Wextra
-LIB_CFLAGS = -O2 -Wall
-ARCH_UNAME := $(shell uname -m)
-PFFT_ARCH_FLAGS := $(if $(filter i386 i486 i586 i686 x86_64,$(ARCH_UNAME)),-march=native -mfpmath=sse,-march=native)
-PFFT_CFLAGS = -O3 $(PFFT_ARCH_FLAGS) -fno-math-errno -fno-trapping-math -Wall
-FFLAGS   = -O2 -fbounds-check -funroll-all-loops -fno-f2c \
-           -ffpe-summary=invalid,zero,overflow,underflow \
-           -Wall -Wno-conversion -fno-second-underscore -fopenmp
+# Optional CPU-specific tuning, e.g.: make ARCH_FLAGS="-march=native -mfpmath=sse"
+ARCH_FLAGS =
 
-ALSA_LIBS         = -lasound
-RT_LIBS           = -lrt
-MATH_LIBS         = -lm
-PTHREAD_LIBS      = -lpthread
+CPPFLAGS   = -I. -IEngine -D_GNU_SOURCE -DUNIX -DBIGSYM=1
+CFLAGS     = -O2 -std=c11 -Wall -Wextra $(ARCH_FLAGS)
+LIB_CFLAGS = -O2 -Wall $(ARCH_FLAGS)
+FFLAGS     = -O2 -fno-f2c -fno-second-underscore -fopenmp -Wall -Wno-conversion $(ARCH_FLAGS)
+
+ALSA_LIBS    = -lasound
+RT_LIBS      = -lrt
+MATH_LIBS    = -lm
+PTHREAD_LIBS = -lpthread
