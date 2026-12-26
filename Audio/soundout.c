@@ -1,6 +1,7 @@
 #include "Audio/soundout.h"
 
 #include <alsa/asoundlib.h>
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -13,7 +14,7 @@ static void * playback_thread(void * arg)
   snd_pcm_t * pcm = NULL;
   char msg[256];
 
-  int rc = snd_pcm_open(&pcm, s->device_name, SND_PCM_STREAM_PLAYBACK, 0);
+  int rc = snd_pcm_open(&pcm, s->device_name, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK);
   if (rc < 0) {
     if (s->on_error) {
       snprintf(msg, sizeof(msg), "ALSA playback open failed on '%s': %s",
@@ -55,11 +56,12 @@ static void * playback_thread(void * arg)
 
   if (s->on_status) s->on_status(s->status_ctx, "Transmitting");
 
-  enum { PERIOD_FRAMES = 1024 };
+  enum { PERIOD_FRAMES = 1024, WAIT_MS = 100, STALL_ABORT_MS = 1500 };
   int16_t mono[PERIOD_FRAMES];
   int16_t out[PERIOD_FRAMES * 2];
 
   bool eof = false;
+  bool stalled = false;
   while (atomic_load(&s->running)) {
     size_t to_write = PERIOD_FRAMES;
     if (atomic_load(&s->suspended) || !s->pull_samples) {
@@ -88,16 +90,45 @@ static void * playback_thread(void * arg)
     }
 
     snd_pcm_uframes_t offset = 0;
+    int stall_ms = 0;
     while (offset < to_write && atomic_load(&s->running)) {
       snd_pcm_sframes_t n = snd_pcm_writei(pcm, out + offset * channels, to_write - offset);
-      if (n == -EPIPE) {
+      if (n == -EAGAIN) {
+        int w = snd_pcm_wait(pcm, WAIT_MS);
+        if (w == 0) {
+          stall_ms += WAIT_MS;
+          if (stall_ms >= STALL_ABORT_MS) {
+            if (s->on_error) {
+              s->on_error(s->error_ctx, "ALSA playback stalled (>1.5s) — aborting TX");
+            }
+            stalled = true;
+            atomic_store(&s->running, false);
+            break;
+          }
+        } else if (w < 0) {
+          if (!atomic_load(&s->running)) break;
+          int rec = snd_pcm_recover(pcm, w, 1);
+          if (rec < 0) {
+            if (s->on_error) {
+              snprintf(msg, sizeof(msg), "ALSA playback wait error: %s", snd_strerror(rec));
+              s->on_error(s->error_ctx, msg);
+            }
+            stalled = true;
+            atomic_store(&s->running, false);
+            break;
+          }
+        }
+        continue;
+      } else if (n == -EPIPE) {
         snd_pcm_prepare(pcm);
+        stall_ms = 0;
         continue;
       } else if (n == -ESTRPIPE) {
         while ((rc = snd_pcm_resume(pcm)) == -EAGAIN && atomic_load(&s->running)) {
           usleep(10000);
         }
         if (rc < 0) snd_pcm_prepare(pcm);
+        stall_ms = 0;
         continue;
       } else if (n < 0) {
         if (!atomic_load(&s->running)) break;
@@ -107,21 +138,38 @@ static void * playback_thread(void * arg)
             snprintf(msg, sizeof(msg), "ALSA playback write error: %s", snd_strerror(rec));
             s->on_error(s->error_ctx, msg);
           }
+          stalled = true;
           atomic_store(&s->running, false);
           break;
         }
         continue;
       }
+      stall_ms = 0;
       offset += (snd_pcm_uframes_t)n;
     }
+    if (stalled) break;
     if (to_write < PERIOD_FRAMES) {
       eof = true;
       break;
     }
   }
 
-  if (eof && atomic_load(&s->running)) {
-    snd_pcm_drain(pcm);
+  if (eof && !stalled && atomic_load(&s->running)) {
+    /* Non-blocking drain with bounded wait so a stalled USB endpoint can never hang TX stop. */
+    int drc = snd_pcm_drain(pcm);
+    if (drc == -EAGAIN) {
+      int waited_ms = 0;
+      while (atomic_load(&s->running) && waited_ms < STALL_ABORT_MS) {
+        snd_pcm_state_t st = snd_pcm_state(pcm);
+        if (st != SND_PCM_STATE_DRAINING && st != SND_PCM_STATE_RUNNING) break;
+        usleep(20000);
+        waited_ms += 20;
+      }
+    }
+    snd_pcm_state_t st = snd_pcm_state(pcm);
+    if (st == SND_PCM_STATE_DRAINING || st == SND_PCM_STATE_RUNNING) {
+      snd_pcm_drop(pcm);
+    }
   } else {
     snd_pcm_drop(pcm);
   }

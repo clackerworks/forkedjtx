@@ -1049,7 +1049,14 @@ static void * tx_scheduler_main(void * arg)
   uint32_t rng = (uint32_t)(now_utc_ms() ^ (int64_t)getpid());
 
   while (!atomic_load(&e->tx_sched_stop)) {
-    /* 1. Monitor active FT8 / WSPR TX frame completion */
+    /* 1a. Monitor Tune TX if ALSA playback exited unexpectedly (e.g. stall) */
+    if (atomic_load(&e->transmitting) && !atomic_load(&e->tx_pcm_active) &&
+        !sound_out_is_running(&e->sound_out)) {
+      engine_stop_tune(e);
+      continue;
+    }
+
+    /* 1. Monitor active FT8 / FT4 / WSPR TX frame completion */
     if (atomic_load(&e->tx_pcm_active)) {
       if (!sound_out_is_running(&e->sound_out)) {
         if (atomic_exchange(&e->tx_pcm_active, false)) {
@@ -1571,12 +1578,28 @@ void engine_start_tune(forkedjtx_engine_t * e, double audio_hz)
 {
   if (!atomic_load(&e->running) || atomic_load(&e->transmitting)) return;
   e->tone_gen.freq_hz = audio_hz;
-  e->tone_gen.amp = 0.95;
+  e->tone_gen.amp = 0.90;
   e->tone_gen.phase = 0.0;
+  sound_in_suspend(&e->sound_in);
   if (e->use_rig) rig_ctrl_set_ptt(&e->rig, true);
-  sound_out_start(&e->sound_out, tone_gen_pull, &e->tone_gen);
-  atomic_store(&e->transmitting, true);
+  int delay_ms = (e->config && e->config->tx_delay > 0.0)
+      ? (int)lrint(e->config->tx_delay * 1000.0) : 200;
+  if (delay_ms > 1000) delay_ms = 1000;
+  if (delay_ms > 0) usleep((useconds_t)delay_ms * 1000u);
 
+  if (!atomic_load(&e->running)) {
+    if (e->use_rig) rig_ctrl_set_ptt(&e->rig, false);
+    sound_in_resume(&e->sound_in);
+    return;
+  }
+
+  sound_out_start(&e->sound_out, tone_gen_pull, &e->tone_gen);
+  if (!sound_out_is_running(&e->sound_out)) {
+    if (e->use_rig) rig_ctrl_set_ptt(&e->rig, false);
+    sound_in_resume(&e->sound_in);
+    return;
+  }
+  atomic_store(&e->transmitting, true);
   emit_tx_state(e, true);
 }
 
@@ -1585,7 +1608,7 @@ void engine_stop_tune(forkedjtx_engine_t * e)
   if (!atomic_exchange(&e->transmitting, false)) return;
   sound_out_stop(&e->sound_out);
   if (e->use_rig) rig_ctrl_set_ptt(&e->rig, false);
-
+  sound_in_resume(&e->sound_in);
   emit_tx_state(e, false);
 }
 
