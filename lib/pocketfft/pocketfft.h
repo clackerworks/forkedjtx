@@ -1,6 +1,6 @@
 /*
  * This file is part of pocketfft.
- * Licensed under a 3-clause BSD style license - see pocketfft_LICENSE.md
+ * Licensed under a 3-clause BSD style license - see LICENSE.md
  */
 
 /*! \file pocketfft.h

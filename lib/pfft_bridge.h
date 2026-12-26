@@ -2,7 +2,7 @@
 #define FORKEDJTX_PFFT_BRIDGE_H_
 
 #include <stddef.h>
-#include "pocketfft.h"
+#include "pocketfft/pocketfft.h"
 
 /* Single-precision 1D FFT helpers matching FFTW3 interleaved complex layout
  * and unnormalized sign conventions (sign < 0: forward, sign > 0: backward).

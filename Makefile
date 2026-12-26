@@ -17,7 +17,7 @@ ENGINE_CSRCS = \
 	Audio/soundin.c \
 	Audio/soundout.c \
 	Detector/detector.c \
-	lib/pocketfft.c \
+	lib/pocketfft/pocketfft.c \
 	lib/pfft_bridge.c
 
 ENGINE_OBJS = $(ENGINE_CSRCS:%.c=$(OBJDIR)/%.c.o)
@@ -33,7 +33,7 @@ WSPRD_CSRCS = \
 	lib/wsprd/tab.c \
 	lib/wsprd/nhash.c \
 	lib/init_random_seed.c \
-	lib/pocketfft.c \
+	lib/pocketfft/pocketfft.c \
 	lib/pfft_bridge.c
 
 WSPRD_FSRCS = \
@@ -58,7 +58,7 @@ WSJT_CSRCS = \
 	lib/tmoonsub.c \
 	lib/usleep.c \
 	lib/vit213.c \
-	lib/pocketfft.c \
+	lib/pocketfft/pocketfft.c \
 	lib/pfft_bridge.c \
 	lib/wrapkarn.c \
 	lib/qra/qracodes/qra12_63_64_irr_b.c \
@@ -393,11 +393,11 @@ config.h: config.def.h
 	cp config.def.h config.h
 
 # --- Pure C11 rules (.c.o never collides with Fortran .o) ---
-$(OBJDIR)/lib/pocketfft.c.o: lib/pocketfft.c lib/pocketfft.h lib/pocketfft_impl.inc
+$(OBJDIR)/lib/pocketfft/pocketfft.c.o: lib/pocketfft/pocketfft.c lib/pocketfft/pocketfft.h lib/pocketfft/pocketfft_impl.inc
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(PFFT_CFLAGS) -c $< -o $@
 
-$(OBJDIR)/lib/pfft_bridge.c.o: lib/pfft_bridge.c lib/pfft_bridge.h lib/pocketfft.h
+$(OBJDIR)/lib/pfft_bridge.c.o: lib/pfft_bridge.c lib/pfft_bridge.h lib/pocketfft/pocketfft.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(PFFT_CFLAGS) -c $< -o $@
 
@@ -417,11 +417,11 @@ $(BUILDDIR)/forkedjtxd: $(OBJDIR)/Engine/daemon_server.c.o $(OBJDIR)/Engine/fork
 	$(CC) $(OBJDIR)/Engine/daemon_server.c.o $(OBJDIR)/Engine/forkedjtxd.c.o $(ENGINE_LIBS) -o $@
 
 # --- wsprd ---
-$(OBJDIR)/wsprd/lib/pocketfft.o: lib/pocketfft.c lib/pocketfft.h lib/pocketfft_impl.inc
+$(OBJDIR)/wsprd/lib/pocketfft/pocketfft.o: lib/pocketfft/pocketfft.c lib/pocketfft/pocketfft.h lib/pocketfft/pocketfft_impl.inc
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(PFFT_CFLAGS) -c $< -o $@
 
-$(OBJDIR)/wsprd/lib/pfft_bridge.o: lib/pfft_bridge.c lib/pfft_bridge.h lib/pocketfft.h
+$(OBJDIR)/wsprd/lib/pfft_bridge.o: lib/pfft_bridge.c lib/pfft_bridge.h lib/pocketfft/pocketfft.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(PFFT_CFLAGS) -c $< -o $@
 
