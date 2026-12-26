@@ -21,7 +21,7 @@
 #include "Engine/wspr_tx.h"
 #include "Engine/ft8_tx.h"
 
-struct fftwf_plan_s;
+struct rfftf_plan_i;
 
 typedef __typeof__(((dec_data_t *)0)->params) dec_params_t;
 
@@ -164,10 +164,10 @@ typedef struct {
   size_t recent_head;
   size_t recent_count;
 
-  /* FFTW spectrum (capture thread only) */
+  /* PocketFFT spectrum (capture thread only) */
   float * fft_in;
   float (*fft_out)[2];
-  struct fftwf_plan_s * fft_plan;
+  struct rfftf_plan_i * fft_plan;
   float hann_win[ENGINE_SPECTRUM_FFT_SIZE];
 
   /* FT8 QSO state machine & timed TX scheduler */

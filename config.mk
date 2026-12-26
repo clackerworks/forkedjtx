@@ -14,8 +14,6 @@ FFLAGS   = -O2 -fbounds-check -funroll-all-loops -fno-f2c \
            -Wall -Wno-conversion -fno-second-underscore -fopenmp
 
 ALSA_LIBS         = -lasound
-FFTW_LIBS         = -lfftw3f
-FFTW_THREADS_LIBS = -lfftw3f_threads
 RT_LIBS           = -lrt
 MATH_LIBS         = -lm
 PTHREAD_LIBS      = -lpthread

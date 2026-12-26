@@ -34,7 +34,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <time.h>
-#include <fftw3.h>
+#include "../pfft_bridge.h"
 #include <errno.h>
 
 #include "fano.h"
@@ -47,10 +47,9 @@
 
 extern void osdwspr_ (float [], unsigned char [], int *, unsigned char [], int *, float *);
 
-// Possible PATIENCE options: FFTW_ESTIMATE, FFTW_ESTIMATE_PATIENT,
-// FFTW_MEASURE, FFTW_PATIENT, FFTW_EXHAUSTIVE
-#define PATIENCE FFTW_ESTIMATE
-fftwf_plan PLAN1,PLAN2,PLAN3;
+typedef float wspr_complex[2];
+rfftf_plan PLAN1 = NULL;
+cfftf_plan PLAN2 = NULL, PLAN3 = NULL;
 
 unsigned char pr3[162]=
 {1,1,0,0,0,0,0,0,1,0,0,0,1,1,1,0,0,0,1,0,
@@ -131,7 +130,7 @@ unsigned long readwavfile(char *ptr_to_infile, int ntrmin, float *idat, float *q
     }
     
     float *realin;
-    fftwf_complex *fftin, *fftout;
+    wspr_complex *fftin, *fftout;
     
     FILE *fp;
     short int *buf2;
@@ -152,9 +151,9 @@ unsigned long readwavfile(char *ptr_to_infile, int ntrmin, float *idat, float *q
         return 1;
     }	
     
-    realin=(float*) fftwf_malloc(sizeof(float)*nfft1);
-    fftout=(fftwf_complex*) fftwf_malloc(sizeof(fftwf_complex)*(nfft1/2+1));
-    PLAN1 = fftwf_plan_dft_r2c_1d(nfft1, realin, fftout, PATIENCE);
+    realin=(float*) malloc(sizeof(float)*nfft1);
+    fftout=(wspr_complex*) malloc(sizeof(wspr_complex)*(nfft1/2+1));
+    PLAN1 = make_rfftf_plan((size_t)nfft1);
     
     for (i=0; i<npoints; i++) {
         realin[i]=buf2[i]/32768.0;
@@ -165,10 +164,10 @@ unsigned long readwavfile(char *ptr_to_infile, int ntrmin, float *idat, float *q
     }
     free(buf2);
     
-    fftwf_execute(PLAN1);
-    fftwf_free(realin);
+    pfft_r2c_1d_f(PLAN1, realin, (float *)fftout);
+    free(realin);
     
-    fftin=(fftwf_complex*) fftwf_malloc(sizeof(fftwf_complex)*nfft2);
+    fftin=(wspr_complex*) malloc(sizeof(wspr_complex)*nfft2);
     
     for (i=0; i<(size_t)nfft2; i++) {
         j=i0+i;
@@ -177,18 +176,18 @@ unsigned long readwavfile(char *ptr_to_infile, int ntrmin, float *idat, float *q
         fftin[i][1]=fftout[j][1];
     }
     
-    fftwf_free(fftout);
-    fftout=(fftwf_complex*) fftwf_malloc(sizeof(fftwf_complex)*nfft2);
-    PLAN2 = fftwf_plan_dft_1d(nfft2, fftin, fftout, FFTW_BACKWARD, PATIENCE);
-    fftwf_execute(PLAN2);
+    free(fftout);
+    fftout=(wspr_complex*) malloc(sizeof(wspr_complex)*nfft2);
+    PLAN2 = make_cfftf_plan((size_t)nfft2);
+    pfft_c2c_1d_f(PLAN2, (float *)fftin, (float *)fftout, +1);
     
     for (i=0; i<(size_t)nfft2; i++) {
         idat[i]=fftout[i][0]/1000.0;
         qdat[i]=fftout[i][1]/1000.0;
     }
     
-    fftwf_free(fftin);
-    fftwf_free(fftout);
+    free(fftin);
+    free(fftout);
     return nfft2;
 }
 
@@ -742,7 +741,7 @@ int main(int argc, char *argv[])
     char *callsign, *grid,  *call_loc_pow;
     char *ptr_to_infile,*ptr_to_infile_suffix;
     char *data_dir=".";
-    char wisdom_fname[200],all_fname[200],spots_fname[200];
+    char all_fname[200],spots_fname[200];
     char timer_fname[200],hash_fname[200];
     char uttime[5],date[7];
     int c,delta,maxpts=65536,verbose=0,quickmode=0,more_candidates=0, stackdecoder=0;
@@ -811,7 +810,7 @@ int main(int argc, char *argv[])
     float bias=0.45;                        //Fano metric bias (used for both Fano and stack algorithms)
     
     t00=clock();
-    fftwf_complex *fftin, *fftout;
+    wspr_complex *fftin, *fftout;
 #include "./metric_tables.c"
     
     int mettab[2][256];
@@ -901,28 +900,22 @@ int main(int argc, char *argv[])
         mettab[1][i]=round( 10*(metric_tables[2][255-i]-bias) );
     }
     
-    FILE *fp_fftwf_wisdom_file, *fall_wspr, *fwsprd, *fhash, *ftimer;
-    strcpy(wisdom_fname,".");
+    FILE *fall_wspr, *fwsprd, *fhash, *ftimer;
     strcpy(all_fname,".");
     strcpy(spots_fname,".");
     strcpy(timer_fname,".");
     strcpy(hash_fname,".");
     if(data_dir != NULL) {
-      strncpy(wisdom_fname,data_dir, sizeof wisdom_fname);
       strncpy(all_fname,data_dir, sizeof all_fname);
       strncpy(spots_fname,data_dir, sizeof spots_fname);
       strncpy(timer_fname,data_dir, sizeof timer_fname);
       strncpy(hash_fname,data_dir, sizeof hash_fname);
     }
-    strncat(wisdom_fname,"/wspr_wisdom.dat",20);
     strncat(all_fname,"/ALL_WSPR.TXT",20);
     strncat(spots_fname,"/wspr_spots.txt",20);
     strncat(timer_fname,"/wspr_timer.out",20);
     strncat(hash_fname,"/hashtable.txt",20);
-    if ((fp_fftwf_wisdom_file = fopen(wisdom_fname, "r"))) {  //Open FFTW wisdom
-        fftwf_import_wisdom_from_file(fp_fftwf_wisdom_file);
-        fclose(fp_fftwf_wisdom_file);
-    }
+
     
     fall_wspr=fopen(all_fname,"a");
     fwsprd=fopen(spots_fname,"w");
@@ -970,9 +963,9 @@ int main(int argc, char *argv[])
     
     // Do windowed ffts over 2 symbols, stepped by half symbols
     int nffts=4*floor(npoints/512)-1;
-    fftin=(fftwf_complex*) fftwf_malloc(sizeof(fftwf_complex)*512);
-    fftout=(fftwf_complex*) fftwf_malloc(sizeof(fftwf_complex)*512);
-    PLAN3 = fftwf_plan_dft_1d(512, fftin, fftout, FFTW_FORWARD, PATIENCE);
+    fftin=(wspr_complex*) malloc(sizeof(wspr_complex)*512);
+    fftout=(wspr_complex*) malloc(sizeof(wspr_complex)*512);
+    PLAN3 = make_cfftf_plan(512);
     
     float ps[512][nffts];
     float w[512];
@@ -1016,7 +1009,7 @@ int main(int argc, char *argv[])
                 fftin[j][0]=idat[k] * w[j];
                 fftin[j][1]=qdat[k] * w[j];
             }
-            fftwf_execute(PLAN3);
+            pfft_c2c_1d_f(PLAN3, (float *)fftin, (float *)fftout, -1);
             for (j=0; j<512; j++ ) {
                 k=j+256;
                 if( k>511 )
@@ -1523,13 +1516,10 @@ int main(int argc, char *argv[])
     }
     printf("<DecodeFinished>\n");
     
-    fftwf_free(fftin);
-    fftwf_free(fftout);
+    free(fftin);
+    free(fftout);
     
-    if ((fp_fftwf_wisdom_file = fopen(wisdom_fname, "w"))) {
-        fftwf_export_wisdom_to_file(fp_fftwf_wisdom_file);
-        fclose(fp_fftwf_wisdom_file);
-    }
+
     
     ttotal += (float)(clock()-t00)/CLOCKS_PER_SEC;
     
@@ -1553,9 +1543,9 @@ int main(int argc, char *argv[])
     fclose(fwsprd);
     //  fclose(fdiag);
     fclose(ftimer);
-    fftwf_destroy_plan(PLAN1);
-    fftwf_destroy_plan(PLAN2);
-    fftwf_destroy_plan(PLAN3);
+    if (PLAN1) destroy_rfftf_plan(PLAN1);
+    if (PLAN2) destroy_cfftf_plan(PLAN2);
+    if (PLAN3) destroy_cfftf_plan(PLAN3);
     
     if( usehashtable ) {
         fhash=fopen(hash_fname,"w");

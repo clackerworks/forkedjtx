@@ -4,7 +4,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <fftw3.h>
+#include "lib/pfft_bridge.h"
 #include <math.h>
 #include <poll.h>
 #include <signal.h>
@@ -304,10 +304,9 @@ static bool spawn_child(child_proc_t * p, char const * exe, char * const argv[],
 /* --- Spectrum FFT --- */
 static void init_spectrum_fft(forkedjtx_engine_t * e)
 {
-  e->fft_in = fftwf_alloc_real(ENGINE_SPECTRUM_FFT_SIZE);
-  e->fft_out = (float (*)[2])fftwf_alloc_complex(ENGINE_SPECTRUM_FFT_SIZE / 2 + 1);
-  e->fft_plan = fftwf_plan_dft_r2c_1d(ENGINE_SPECTRUM_FFT_SIZE, e->fft_in,
-                                      (fftwf_complex *)e->fft_out, FFTW_ESTIMATE);
+  e->fft_in = (float *)malloc(ENGINE_SPECTRUM_FFT_SIZE * sizeof(float));
+  e->fft_out = (float (*)[2])malloc((ENGINE_SPECTRUM_FFT_SIZE / 2 + 1) * sizeof(float[2]));
+  e->fft_plan = make_rfftf_plan(ENGINE_SPECTRUM_FFT_SIZE);
   double const two_pi = 6.28318530717958647692;
   for (int i = 0; i < ENGINE_SPECTRUM_FFT_SIZE; ++i) {
     e->hann_win[i] = (float)(0.5 * (1.0 - cos(two_pi * i / (ENGINE_SPECTRUM_FFT_SIZE - 1))));
@@ -316,9 +315,9 @@ static void init_spectrum_fft(forkedjtx_engine_t * e)
 
 static void destroy_spectrum_fft(forkedjtx_engine_t * e)
 {
-  if (e->fft_plan) { fftwf_destroy_plan(e->fft_plan); e->fft_plan = NULL; }
-  if (e->fft_in)   { fftwf_free(e->fft_in); e->fft_in = NULL; }
-  if (e->fft_out)  { fftwf_free(e->fft_out); e->fft_out = NULL; }
+  if (e->fft_plan) { destroy_rfftf_plan(e->fft_plan); e->fft_plan = NULL; }
+  if (e->fft_in)   { free(e->fft_in); e->fft_in = NULL; }
+  if (e->fft_out)  { free(e->fft_out); e->fft_out = NULL; }
 }
 
 static void compute_spectrum(forkedjtx_engine_t * e, int kin)
@@ -328,7 +327,7 @@ static void compute_spectrum(forkedjtx_engine_t * e, int kin)
   for (int i = 0; i < ENGINE_SPECTRUM_FFT_SIZE; ++i) {
     e->fft_in[i] = (float)dec_data.d2[start + i] * e->hann_win[i];
   }
-  fftwf_execute(e->fft_plan);
+  pfft_r2c_1d_f(e->fft_plan, e->fft_in, (float *)e->fft_out);
 
   float const kMinDb = 0.0f, kMaxDb = 100.0f;
   float const kNorm = 2.0f / (float)ENGINE_SPECTRUM_FFT_SIZE;

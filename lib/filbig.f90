@@ -4,8 +4,38 @@ subroutine filbig(dd,npts,f0,newdat,c4a,n4,sq0)
 ! Output is complex, sampled at 1378.125 Hz.
 
   use, intrinsic :: iso_c_binding
-  use FFTW3
   use timer_module, only: timer
+  interface
+     type(c_ptr) function pfft_make_r2c_f(n) bind(C, name="pfft_make_r2c_f")
+       use, intrinsic :: iso_c_binding
+       integer(c_int), value :: n
+     end function pfft_make_r2c_f
+     subroutine pfft_destroy_r2c_f(plan) bind(C, name="pfft_destroy_r2c_f")
+       use, intrinsic :: iso_c_binding
+       type(c_ptr), value :: plan
+     end subroutine pfft_destroy_r2c_f
+     subroutine pfft_exec_r2c_f(plan, in_r, out_c) bind(C, name="pfft_exec_r2c_f")
+       use, intrinsic :: iso_c_binding
+       type(c_ptr), value :: plan
+       real(c_float), intent(in) :: in_r(*)
+       complex(c_float_complex), intent(out) :: out_c(*)
+     end subroutine pfft_exec_r2c_f
+     type(c_ptr) function pfft_make_c2c_f(n) bind(C, name="pfft_make_c2c_f")
+       use, intrinsic :: iso_c_binding
+       integer(c_int), value :: n
+     end function pfft_make_c2c_f
+     subroutine pfft_destroy_c2c_f(plan) bind(C, name="pfft_destroy_c2c_f")
+       use, intrinsic :: iso_c_binding
+       type(c_ptr), value :: plan
+     end subroutine pfft_destroy_c2c_f
+     subroutine pfft_exec_c2c_f(plan, in_c, out_c, sign) bind(C, name="pfft_exec_c2c_f")
+       use, intrinsic :: iso_c_binding
+       type(c_ptr), value :: plan
+       complex(c_float_complex), intent(in) :: in_c(*)
+       complex(c_float_complex), intent(out) :: out_c(*)
+       integer(c_int), value :: sign
+     end subroutine pfft_exec_c2c_f
+  end interface
 
   parameter (NSZ=3413)
   parameter (NFFT1=672000,NFFT2=77175,NH2=38587)
@@ -32,20 +62,12 @@ subroutine filbig(dd,npts,f0,newdat,c4a,n4,sq0)
   if(npts.lt.0) go to 900                    !Clean up at end of program
 
   if(first) then
-     nflags=FFTW_ESTIMATE
-     if(npatience.eq.1) nflags=FFTW_ESTIMATE_PATIENT
-     if(npatience.eq.2) nflags=FFTW_MEASURE
-     if(npatience.eq.3) nflags=FFTW_PATIENT
-     if(npatience.eq.4) nflags=FFTW_EXHAUSTIVE
-
 ! Plan the FFTs just once
-     !$omp critical(fftw) ! serialize non thread-safe FFTW3 calls
-     call fftwf_plan_with_nthreads(nthreads)
-     plan1=fftwf_plan_dft_r2c_1d(nfft1,rca,ca,nflags)
-     call fftwf_plan_with_nthreads(1)
-     plan2=fftwf_plan_dft_1d(nfft2,c4a,c4a,-1,nflags)
-     plan3=fftwf_plan_dft_1d(nfft2,cfilt,cfilt,+1,nflags)
-     !$omp end critical(fftw)
+     !$omp critical(pfft)
+     plan1=pfft_make_r2c_f(int(nfft1, c_int))
+     plan2=pfft_make_c2c_f(int(nfft2, c_int))
+     plan3=pfft_make_c2c_f(int(nfft2, c_int))
+     !$omp end critical(pfft)
 
 ! Convert impulse response to filter function
      do i=1,nfft2
@@ -57,7 +79,7 @@ subroutine filbig(dd,npts,f0,newdat,c4a,n4,sq0)
         cfilt(i)=fac*halfpulse(i)
         cfilt(nfft2+2-i)=fac*halfpulse(i)
      enddo
-     call fftwf_execute_dft(plan3,cfilt,cfilt)
+     call pfft_exec_c2c_f(plan3,cfilt,cfilt,1_c_int)
 
      base=real(cfilt(NH2+1))
      do i=1,nfft2
@@ -76,7 +98,7 @@ subroutine filbig(dd,npts,f0,newdat,c4a,n4,sq0)
      nz=min(npts,nfft1)
      rca(1:nz)=dd(1:nz)
      rca(nz+1:)=0.
-     call fftwf_execute_dft_r2c(plan1,rca,ca)
+     call pfft_exec_r2c_f(plan1,rca,ca)
      call timer('FFTbig  ',1)
 
      ib=0
@@ -125,18 +147,21 @@ subroutine filbig(dd,npts,f0,newdat,c4a,n4,sq0)
 
 ! Do the short reverse transform, to go back to time domain.
   call timer('FFTsmall',0)
-  call fftwf_execute_dft(plan2,c4a,c4a)
+  call pfft_exec_c2c_f(plan2,c4a,c4a,-1_c_int)
   call timer('FFTsmall',1)
   n4=min(npts/8,nfft2)
   return
 
 900 continue
 
-  !$omp critical(fftw) ! serialize non thread-safe FFTW3 calls
-  call fftwf_destroy_plan(plan1)
-  call fftwf_destroy_plan(plan2)
-  call fftwf_destroy_plan(plan3)
-  !$omp end critical(fftw)
+  !$omp critical(pfft)
+  if (.not. first) then
+     call pfft_destroy_r2c_f(plan1)
+     call pfft_destroy_c2c_f(plan2)
+     call pfft_destroy_c2c_f(plan3)
+     first=.true.
+  endif
+  !$omp end critical(pfft)
   
   return
 end subroutine filbig

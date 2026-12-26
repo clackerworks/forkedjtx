@@ -4,17 +4,28 @@ subroutine downsam9(id2,npts8,nsps8,newdat,nspsd,fpk,c2)
 !mixing from fpk down to zero frequency.  The downsample factor is 432.
 
   use, intrinsic :: iso_c_binding
-  use FFTW3
   use timer_module, only: timer
+  interface
+     type(c_ptr) function pfft_make_r2c_f(n) bind(C, name="pfft_make_r2c_f")
+       use, intrinsic :: iso_c_binding
+       integer(c_int), value :: n
+     end function pfft_make_r2c_f
+     subroutine pfft_exec_r2c_f(plan, in_r, out_c) bind(C, name="pfft_exec_r2c_f")
+       use, intrinsic :: iso_c_binding
+       type(c_ptr), value :: plan
+       real(c_float), intent(in) :: in_r(*)
+       complex(c_float_complex), intent(out) :: out_c(*)
+     end subroutine pfft_exec_r2c_f
+  end interface
 
   include 'constants.f90'
-  integer(C_SIZE_T) NMAX1
+  integer NMAX1
   parameter (NMAX1=653184)
   parameter (NFFT1=653184,NFFT2=1512)
   type(C_PTR) :: plan                        !Pointers plan for big FFT
   integer*2 id2(0:8*npts8-1)
   logical, intent(inout) :: newdat
-  real*4, pointer :: x1(:)
+  real*4, allocatable :: x1(:)
   complex c1(0:NFFT1/2)
   complex c2(0:NFFT2-1)
   real s(5000)
@@ -28,22 +39,10 @@ subroutine downsam9(id2,npts8,nsps8,newdat,nspsd,fpk,c2)
   if(npts.gt.NFFT1) npts=NFFT1  !### Fix! ###
 
   if(first) then
-     nflags=FFTW_ESTIMATE
-     if(npatience.eq.1) nflags=FFTW_ESTIMATE_PATIENT
-     if(npatience.eq.2) nflags=FFTW_MEASURE
-     if(npatience.eq.3) nflags=FFTW_PATIENT
-     if(npatience.eq.4) nflags=FFTW_EXHAUSTIVE
-! Plan the FFTs just once
-
-     !$omp critical(fftw) ! serialize non thread-safe FFTW3 calls
-     plan=fftwf_alloc_real(NMAX1)
-     call c_f_pointer(plan,x1,[NMAX1])
-     x1(0:NMAX1-1) => x1        !remap bounds
-     call fftwf_plan_with_nthreads(nthreads)
-     plan=fftwf_plan_dft_r2c_1d(NFFT1,x1,c1,nflags)
-     call fftwf_plan_with_nthreads(1)
-     !$omp end critical(fftw)
-
+     !$omp critical(pfft)
+     allocate(x1(0:NMAX1-1))
+     plan=pfft_make_r2c_f(int(NFFT1, c_int))
+     !$omp end critical(pfft)
      first=.false.
   endif
 
@@ -51,7 +50,7 @@ subroutine downsam9(id2,npts8,nsps8,newdat,nspsd,fpk,c2)
      x1(0:npts-1)=id2(0:npts-1)
      x1(npts:NFFT1-1)=0.                      !Zero the rest of x1
      call timer('FFTbig9 ',0)
-     call fftwf_execute_dft_r2c(plan,x1,c1)
+     call pfft_exec_r2c_f(plan,x1,c1)
      call timer('FFTbig9 ',1)
 
      nadd=int(1.0/df1)

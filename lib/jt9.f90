@@ -6,7 +6,6 @@ program jt9
   use options
   use prog_args
   use, intrinsic :: iso_c_binding
-  use FFTW3
   use timer_module, only: timer
   use timer_impl, only: init_timer, fini_timer
   use readwav
@@ -14,13 +13,11 @@ program jt9
   include 'jt9com.f90'
 
   integer*2 id2a(180000)
-  integer(C_INT) iret
   type(wav_header) wav
   real*4 s(NSMAX)
   real*8 TRperiod
   character c
   character(len=500) optarg, infile
-  character wisfile*256
 !### ndepth was defined as 60001.  Why???
   integer :: arglen,stat,offset,remain,mode=0,flow=200,fsplit=2700,          &
        fhigh=4000,nrxfreq=1500,ndepth=1,nexp_decode=0,nQSOProg=0
@@ -85,7 +82,7 @@ program jt9
   character(len=6) :: mygrid='', hisgrid='EN37'
   common/patience/npatience,nthreads
   common/decstats/ntry65a,ntry65b,n65a,n65b,num9,numfano
-  data npatience/1/,nthreads/1/,wisfile/' '/
+  data npatience/1/,nthreads/1/
 
   nsubmode = 0
   ntol = 20
@@ -188,14 +185,8 @@ program jt9
      go to 999
   endif
 
-  iret=fftwf_init_threads()            !Initialize FFTW threading 
 
-! Default to 1 thread, but use nthreads for the big ones
-  call fftwf_plan_with_nthreads(1)
 
-! Import FFTW wisdom, if available
-  wisfile=trim(data_dir)//'/jt9_wisdom.dat'// C_NULL_CHAR
-  iret=fftwf_import_wisdom_from_filename(wisfile)
 
   ntry65a=0
   ntry65b=0
@@ -372,10 +363,7 @@ program jt9
 999 continue
 ! Output decoder statistics
   call fini_timer ()
-! Save FFTW wisdom and free memory
-  if(len(trim(wisfile)).gt.0) iret=fftwf_export_wisdom_to_filename(wisfile)
+! Free cached FFT plans
   call four2a(a,-1,1,1,1)
   call filbig(a,-1,1,0.0,0,0,0,0,0)        !used for FFT plans
-  call fftwf_cleanup_threads()
-  call fftwf_cleanup()
 end program jt9

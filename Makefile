@@ -16,11 +16,13 @@ ENGINE_CSRCS = \
 	Engine/fil4_compat.c \
 	Audio/soundin.c \
 	Audio/soundout.c \
-	Detector/detector.c
+	Detector/detector.c \
+	lib/pocketfft.c \
+	lib/pfft_bridge.c
 
 ENGINE_OBJS = $(ENGINE_CSRCS:%.c=$(OBJDIR)/%.c.o)
 ENGINE_LIB  = $(BUILDDIR)/libforkedjtx_engine.a
-ENGINE_LIBS = $(ENGINE_LIB) $(ALSA_LIBS) $(FFTW_LIBS) $(RT_LIBS) $(PTHREAD_LIBS) $(MATH_LIBS)
+ENGINE_LIBS = $(ENGINE_LIB) $(ALSA_LIBS) $(RT_LIBS) $(PTHREAD_LIBS) $(MATH_LIBS)
 
 WSPRD_CSRCS = \
 	lib/wsprd/wsprd.c \
@@ -30,7 +32,9 @@ WSPRD_CSRCS = \
 	lib/wsprd/jelinek.c \
 	lib/wsprd/tab.c \
 	lib/wsprd/nhash.c \
-	lib/init_random_seed.c
+	lib/init_random_seed.c \
+	lib/pocketfft.c \
+	lib/pfft_bridge.c
 
 WSPRD_FSRCS = \
 	lib/indexx.f90 \
@@ -54,7 +58,8 @@ WSJT_CSRCS = \
 	lib/tmoonsub.c \
 	lib/usleep.c \
 	lib/vit213.c \
-	lib/wisdom.c \
+	lib/pocketfft.c \
+	lib/pfft_bridge.c \
 	lib/wrapkarn.c \
 	lib/qra/qracodes/qra12_63_64_irr_b.c \
 	lib/qra/qracodes/qra13_64_64_irr_e.c \
@@ -81,7 +86,6 @@ WSJT_FSRCS = \
 	lib/C_interface_module.f90 \
 	lib/shmem.f90 \
 	lib/crc.f90 \
-	lib/fftw3mod.f90 \
 	lib/hashing.f90 \
 	lib/iso_c_utilities.f90 \
 	lib/jt4.f90 \
@@ -415,7 +419,7 @@ $(OBJDIR)/wsprd/%.o: %.f90
 
 $(BUILDDIR)/wsprd: $(WSPRD_OBJS)
 	@mkdir -p $(dir $@)
-	$(FC) $^ $(FFTW_LIBS) $(FFTW_THREADS_LIBS) $(MATH_LIBS) -o $@
+	$(FC) $^ $(PTHREAD_LIBS) $(MATH_LIBS) -o $@
 
 # --- jt9 ---
 $(OBJDIR)/lib/decoder.o: lib/decoder.f90
@@ -446,7 +450,7 @@ $(OBJDIR)/lib/jt9.o $(OBJDIR)/lib/jt9a.o: $(BUILDDIR)/libwsjt_fort.a
 
 $(BUILDDIR)/jt9: $(BUILDDIR)/libwsjt_fort.a $(BUILDDIR)/libwsjt_cxx.a $(JT9_OBJS)
 	$(FC) -fopenmp $(JT9_OBJS) $(BUILDDIR)/libwsjt_fort.a $(BUILDDIR)/libwsjt_cxx.a \
-		$(FFTW_LIBS) $(FFTW_THREADS_LIBS) $(RT_LIBS) $(MATH_LIBS) -o $@
+		$(RT_LIBS) $(PTHREAD_LIBS) $(MATH_LIBS) -o $@
 
 $(OBJDIR)/lib/ft8encode.o: lib/ft8encode.f90 $(BUILDDIR)/libwsjt_fort.a
 	@mkdir -p $(dir $@) $(MODDIR)
@@ -454,7 +458,7 @@ $(OBJDIR)/lib/ft8encode.o: lib/ft8encode.f90 $(BUILDDIR)/libwsjt_fort.a
 
 $(BUILDDIR)/ft8encode: $(BUILDDIR)/libwsjt_fort.a $(BUILDDIR)/libwsjt_cxx.a $(OBJDIR)/lib/ft8encode.o
 	$(FC) -fopenmp $(OBJDIR)/lib/ft8encode.o $(BUILDDIR)/libwsjt_fort.a $(BUILDDIR)/libwsjt_cxx.a \
-		$(FFTW_LIBS) $(FFTW_THREADS_LIBS) $(RT_LIBS) $(MATH_LIBS) -o $@
+		$(RT_LIBS) $(PTHREAD_LIBS) $(MATH_LIBS) -o $@
 
 install: all
 	mkdir -p $(DESTDIR)$(PREFIX)/bin
